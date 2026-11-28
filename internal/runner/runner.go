@@ -24,6 +24,7 @@ const (
 	CompileError               // the mutant did not build (ignored in the score)
 	NotCovered                 // the selected tests do not execute the code
 	Skipped                    // excluded, or no tests to run
+	NoTests                    // go test passed but no test ran (ignored in the score)
 )
 
 func (s Status) String() string {
@@ -40,6 +41,8 @@ func (s Status) String() string {
 		return "NOT_COVERED"
 	case Skipped:
 		return "SKIPPED"
+	case NoTests:
+		return "NO_TESTS"
 	}
 	return fmt.Sprintf("Status(%d)", int(s))
 }
@@ -107,7 +110,7 @@ func Run(ctx context.Context, cfg Config, overlayPath string, pkgs []string, lim
 		o.Status = Timeout
 		return o, nil
 	case err == nil:
-		o.Status = Survived
+		o.Status = passed(o.Events)
 		return o, nil
 	}
 	var exitErr *exec.ExitError
@@ -116,6 +119,15 @@ func Run(ctx context.Context, cfg Config, overlayPath string, pkgs []string, lim
 	}
 	o.Status = classify(o.Events)
 	return o, nil
+}
+
+// passed classifies a run that exited with code 0: the mutant survived only
+// if at least one test actually ran against it.
+func passed(evs []gotest.Event) Status {
+	if !gotest.TestsRan(evs) {
+		return NoTests
+	}
+	return Survived
 }
 
 // classify inspects the events of a failed run.

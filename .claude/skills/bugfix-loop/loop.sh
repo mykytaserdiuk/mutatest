@@ -150,6 +150,8 @@ commit() {
 	local f bad=() add=()
 	while IFS= read -r f; do
 		[ -z "$f" ] && continue
+		# The owner's own config is never committed by the loop and does not block it.
+		[ "$f" = .claude/settings.json ] && continue
 		if [[ $f =~ ^(internal|cmd)/ || $f =~ ^testdata/.*\.go$ || $f =~ ^testdata/[^/]+/go\.(mod|sum)$ ]]; then
 			add+=("$f")
 		else

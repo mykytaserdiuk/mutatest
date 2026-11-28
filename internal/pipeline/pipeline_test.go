@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"crypto/sha256"
+	"fmt"
 	"go/version"
 	"io/fs"
 	"maps"
@@ -135,6 +136,69 @@ func TestTimeoutAndLogs(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("no log in %s contains Go's timeout panic", e.LogDir)
+	}
+}
+
+// TestNoTests checks B5: code executed only from init() counts as covered
+// even when -run selects no test, so its mutants run but must not be
+// reported as SURVIVED.
+func TestNoTests(t *testing.T) {
+	if testing.Short() {
+		t.Skip("end-to-end test runs go test once per mutant")
+	}
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod": "module initonly\n\ngo 1.22\n",
+		"lib.go": `package initonly
+
+var Result int
+
+func compute(a, b int) int { return a - b }
+
+func init() { Result = compute(3, 2) }
+`,
+		"lib_test.go": `package initonly
+
+import "testing"
+
+func TestNothing(t *testing.T) {}
+`,
+	}
+	for name, src := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tests := []struct {
+		run         string
+		want        runner.Status
+		wantWarning bool
+	}{
+		{run: "TestNone$", want: runner.NoTests, wantWarning: true},
+		// TestNothing runs while init() executes the code: a real gap.
+		{run: "TestNothing$", want: runner.Survived},
+	}
+	for _, tt := range tests {
+		t.Run(tt.run, func(t *testing.T) {
+			var logs []string
+			entries, err := Run(context.Background(), Config{
+				Dir:      dir,
+				Run:      tt.run,
+				Mutators: []string{"arith"},
+				Logf:     func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 1 || entries[0].Status != tt.want {
+				t.Fatalf("entries = %+v, want one %v", entries, tt.want)
+			}
+			warned := strings.Contains(strings.Join(logs, "\n"), "baseline ran no test")
+			if warned != tt.wantWarning {
+				t.Errorf("baseline warning = %v, want %v; logs:\n%s", warned, tt.wantWarning, strings.Join(logs, "\n"))
+			}
+		})
 	}
 }
 
