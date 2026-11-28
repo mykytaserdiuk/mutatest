@@ -4,10 +4,13 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"go/version"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,11 +21,13 @@ import (
 	"mutatest/internal/overlay"
 	"mutatest/internal/report"
 	"mutatest/internal/runner"
+	"mutatest/internal/testlog"
 )
 
 const (
 	defaultTimeoutFactor = 5
-	minTimeout           = 10 * time.Second
+	minTestTimeout       = 5 * time.Second  // lower bound of the automatic test timeout
+	minBuildAllowance    = 10 * time.Second // extra time for building a mutant
 )
 
 // DefaultWorkers is the number of mutants tested in parallel by default.
@@ -32,14 +37,17 @@ func DefaultWorkers() int {
 
 // Config describes one mutation testing run.
 type Config struct {
-	Dir           string   // directory inside the module to test
-	Patterns      []string // package patterns (default ./...)
-	Run, Skip     string   // like go test -run / -skip
-	Tags          string   // build tags
-	Mutators      []string // mutator IDs (empty: all)
-	TimeoutFactor float64  // per-mutant timeout = baseline duration × factor
-	Workers       int      // mutants tested in parallel (<= 0: DefaultWorkers)
-	Keep          bool     // keep temporary files
+	Dir           string        // directory inside the module to test
+	Patterns      []string      // package patterns (default ./...)
+	Run, Skip     string        // like go test -run / -skip
+	Tags          string        // build tags
+	Mutators      []string      // mutator IDs (empty: all)
+	TimeoutFactor float64       // automatic test timeout = factor × test time of the affected packages
+	Timeout       time.Duration // fixed per-mutant test timeout; overrides TimeoutFactor
+	BaseTimeout   time.Duration // go test -timeout for the baseline (0: 10m)
+	Workers       int           // mutants tested in parallel (<= 0: DefaultWorkers)
+	Keep          bool          // keep temporary files
+	LogDir        string        // if set, write every test log there (see package testlog)
 
 	Logf func(format string, args ...any) // progress messages; may be nil
 	// OnResult is called after each mutant, in completion order, never
@@ -74,30 +82,73 @@ func Run(ctx context.Context, cfg Config) ([]report.Entry, error) {
 	}
 	defer s.close()
 
-	factor := cfg.TimeoutFactor
-	if factor <= 0 {
-		factor = defaultTimeoutFactor
-	}
 	workers := cfg.Workers
 	if workers <= 0 {
 		workers = DefaultWorkers()
 	}
-	timeout := max(time.Duration(float64(s.base.Duration)*factor), minTimeout)
-	rc := runner.Config{Dir: s.dir, Tags: cfg.Tags, Run: cfg.Run, Skip: cfg.Skip, Timeout: timeout}
-	cfg.logf("testing %d mutants with %d workers (timeout %s each)…", len(s.mutants), workers, timeout.Round(time.Second))
+	rc := runner.Config{Dir: s.dir, Tags: cfg.Tags, Run: cfg.Run, Skip: cfg.Skip}
+	cfg.logf("testing %d mutants with %d workers (%s)…", len(s.mutants), workers, s.timeouts)
 
 	return s.runAll(ctx, rc, workers)
 }
 
+// timeoutPolicy computes the limits of each mutant run.
+type timeoutPolicy struct {
+	fixed   time.Duration            // -timeout; 0 means automatic
+	factor  float64                  // automatic: factor × package test time
+	pkgTime map[string]time.Duration // test time per package from the baseline
+	build   time.Duration            // allowance for building a mutant
+}
+
+func newTimeoutPolicy(cfg Config, base *coverage.Baseline) timeoutPolicy {
+	factor := cfg.TimeoutFactor
+	if factor <= 0 {
+		factor = defaultTimeoutFactor
+	}
+	var slowest time.Duration
+	for _, d := range base.PackageTimes {
+		slowest = max(slowest, d)
+	}
+	// The baseline wall time minus the slowest package roughly is build time.
+	return timeoutPolicy{
+		fixed:   cfg.Timeout,
+		factor:  factor,
+		pkgTime: base.PackageTimes,
+		build:   max(base.Duration-slowest, minBuildAllowance),
+	}
+}
+
+// limit returns the limits for a mutant whose tests run in pkgs.
+func (p timeoutPolicy) limit(pkgs []string) runner.Limit {
+	test := p.fixed
+	if test <= 0 {
+		var sum time.Duration
+		for _, pkg := range pkgs {
+			sum += p.pkgTime[pkg]
+		}
+		test = max(time.Duration(float64(sum)*p.factor), minTestTimeout)
+	}
+	return runner.Limit{Test: test, Kill: test + p.build}
+}
+
+func (p timeoutPolicy) String() string {
+	if p.fixed > 0 {
+		return fmt.Sprintf("timeout %s per mutant", p.fixed)
+	}
+	return fmt.Sprintf("timeout %g× package test time, at least %s", p.factor, minTestTimeout)
+}
+
 // session is the state prepared before any mutant runs.
 type session struct {
-	cfg     Config
-	dir     string
-	res     *discover.Result
-	ws      *overlay.Workspace
-	base    *coverage.Baseline
-	mutants []mutant.Mutant
-	sources map[string][]byte // original file contents; read-only after open
+	cfg      Config
+	dir      string
+	res      *discover.Result
+	ws       *overlay.Workspace
+	base     *coverage.Baseline
+	timeouts timeoutPolicy
+	logDir   string // absolute; empty if logs are not written
+	mutants  []mutant.Mutant
+	sources  map[string][]byte // original file contents; read-only after open
 }
 
 func open(ctx context.Context, cfg Config) (_ *session, err error) {
@@ -113,18 +164,30 @@ func open(ctx context.Context, cfg Config) (_ *session, err error) {
 	if err != nil {
 		return nil, err
 	}
+	var logDir string
+	if cfg.LogDir != "" {
+		if logDir, err = filepath.Abs(cfg.LogDir); err != nil {
+			return nil, err
+		}
+		if err := testlog.Prepare(logDir); err != nil {
+			return nil, err
+		}
+	}
 
 	cfg.logf("discovering packages…")
 	res, err := discover.Load(ctx, dir, cfg.Tags, patterns)
 	if err != nil {
 		return nil, err
 	}
+	if w := toolchainWarning(res.GoVersion, runtime.Version()); w != "" {
+		cfg.logf("warning: %s", w)
+	}
 
 	ws, err := overlay.NewWorkspace(cfg.Keep)
 	if err != nil {
 		return nil, err
 	}
-	s := &session{cfg: cfg, dir: dir, res: res, ws: ws, sources: make(map[string][]byte)}
+	s := &session{cfg: cfg, dir: dir, res: res, ws: ws, logDir: logDir, sources: make(map[string][]byte)}
 	defer func() {
 		if err != nil {
 			s.close()
@@ -140,10 +203,27 @@ func open(ctx context.Context, cfg Config) (_ *session, err error) {
 		CoverPkg: res.ModulePath + "/...",
 		Patterns: patterns,
 		TmpDir:   ws.Dir(),
+		Timeout:  cfg.BaseTimeout,
 	})
-	if err != nil {
+	var baseErr *coverage.BaselineError
+	switch {
+	case errors.As(err, &baseErr):
+		if logDir != "" {
+			baseErr.LogDir = filepath.Join(logDir, "baseline")
+			if werr := testlog.Write(baseErr.LogDir, baseErr.Events); werr != nil {
+				cfg.logf("warning: %v", werr)
+			}
+		}
+		return nil, err
+	case err != nil:
 		return nil, err
 	}
+	if logDir != "" {
+		if err := testlog.Write(filepath.Join(logDir, "baseline"), s.base.Events); err != nil {
+			return nil, err
+		}
+	}
+	s.timeouts = newTimeoutPolicy(cfg, s.base)
 
 	s.mutants, err = mutant.Generate(res, mutant.Options{
 		Mutators: mutators,
@@ -266,10 +346,61 @@ func (s *session) test(ctx context.Context, rc runner.Config, m mutant.Mutant) (
 	}
 	defer func() { _ = s.ws.Remove(m.ID) }()
 
-	out, err := runner.Run(ctx, rc, overlayPath, pkgs)
+	lim := s.timeouts.limit(pkgs)
+	out, err := runner.Run(ctx, rc, overlayPath, pkgs, lim)
 	if err != nil {
 		return e, err
 	}
 	e.Status, e.Duration = out.Status, out.Duration
+
+	if s.logDir != "" {
+		e.LogDir = filepath.Join(s.logDir, mutantLogName(m))
+		if err := writeMutantLogs(e, pkgs, lim, out); err != nil {
+			return e, err
+		}
+	}
 	return e, nil
+}
+
+// mutantLogName is the log directory name of a mutant: readable position
+// and mutator, plus the stable ID to keep names unique.
+func mutantLogName(m mutant.Mutant) string {
+	file := strings.NewReplacer("/", "_", `\`, "_").Replace(m.RelFile)
+	return fmt.Sprintf("%s_%d_%d_%s_%s", file, m.Line, m.Col, m.Mutator, m.ID)
+}
+
+// writeMutantLogs writes the test logs of one mutant run plus a short
+// description of the mutant (_mutant.txt).
+func writeMutantLogs(e report.Entry, pkgs []string, lim runner.Limit, out runner.Outcome) error {
+	if err := testlog.Write(e.LogDir, out.Events); err != nil {
+		return err
+	}
+	m := e.Mutant
+	info := fmt.Sprintf(`mutant:   %s
+file:     %s:%d:%d
+mutator:  %s
+change:   %s  →  %s
+status:   %s
+duration: %s
+packages: %s
+timeout:  test %s, kill %s
+`, m.ID, m.RelFile, m.Line, m.Col, m.Mutator, m.Before, m.After, e.Status,
+		e.Duration.Round(time.Millisecond), strings.Join(pkgs, " "), lim.Test, lim.Kill)
+	if err := os.WriteFile(filepath.Join(e.LogDir, "_mutant.txt"), []byte(info), 0o644); err != nil {
+		return fmt.Errorf("pipeline: %w", err)
+	}
+	return nil
+}
+
+// toolchainWarning explains that mutatest analyses source code with the
+// go/parser and go/types compiled into its own binary. If the module needs a
+// newer Go version (moduleGo, from its go directive) than the one mutatest
+// was built with, newer syntax cannot be parsed and such files are skipped.
+func toolchainWarning(moduleGo, built string) string {
+	need := "go" + moduleGo
+	if moduleGo == "" || !version.IsValid(need) || !version.IsValid(built) || version.Compare(need, built) <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("the module needs %s but mutatest was built with %s; files using newer syntax are not mutated "+
+		"(rebuild: GOTOOLCHAIN=%s go build -o bin/mutatest ./cmd/mutatest)", need, built, need)
 }

@@ -208,6 +208,8 @@ internal/mutant/      generate mutants (AST + types), apply byte patch, IDs
 internal/overlay/     temp directory, write mutated file + overlay.json, cleanup
 internal/runner/      worker pool, run go test, timeout, determine status
 internal/report/      text and JSON report, score, threshold
+internal/gotest/      parse `go test -json` output (text, package times, timeout panics)
+internal/testlog/     write per-test log files for -log-out
 testdata/             example modules for end-to-end tests
 ```
 
@@ -282,7 +284,12 @@ type Result struct {
 - `//mutatest:ignore`.
 - Positional `*_test.go` files and directories (including other modules).
 
-**v0.3+**
+**v0.3 — done**
+- `-timeout`, per-package automatic timeout, baseline timeout.
+- No test output on the console by default (`-test-output` turns it on)
+  and `-log-out <dir>` (all test logs as files, one per test). Details in [TODO.md](TODO.md).
+
+**v0.4+**
 - `-diff <ref>`: only changed lines (CI/PR mode).
 - Per-test coverage → run only the relevant tests per mutant.
 - Incremental mode: cache results (hash of file + tests).
@@ -327,6 +334,28 @@ type Result struct {
   is serialized; the first runner error cancels the rest. Results are
   returned in mutant order regardless of completion order.
 - **Exit codes:** 0 ok, 1 error, 2 usage, 3 below `-threshold`.
+- **Timeouts (v0.3):** two limits per mutant: `Test` is passed to
+  `go test -timeout` (Go panics and names the hanging test → `TIMEOUT`),
+  `Kill` = `Test` + build allowance is the hard process-group kill.
+  Automatic `Test` = factor × sum of the affected packages' baseline test
+  time (`Elapsed` of the package pass event), at least 5s. Build allowance =
+  baseline wall time − slowest package, at least 10s.
+- **Test output (v0.3):** all `go test` runs use `-json`; parsing lives in
+  `internal/gotest`. Baseline failures are a `*coverage.BaselineError`
+  carrying the events; the CLI prints them only with `-test-output` (opt-in: the console stays
+  quiet by default; an earlier draft had an opt-out `-silence`).
+- **Test logs (v0.3):** `internal/testlog` writes one file per top-level
+  test (`<Test>.log`) plus `_package.log`; mutant directories are named
+  `<file>_<line>_<col>_<mutator>_<id>` and contain `_mutant.txt`. A log
+  directory is reused only if it holds the `.mutatest-logs` marker.
+- **Unparsable files (after v0.3):** mutatest analyses source with the
+  `go/parser`/`go/types` of its own build, which can be older than the
+  module's Go version. A file it cannot parse is never mutated and never
+  aborts the run (warning only; its partial AST is still used for
+  type-checking). If the module's `go` directive is newer than
+  `runtime.Version()`, a warning with the rebuild command is printed.
+  Import panics of the gc export data reader (newer export data format)
+  are recovered and reported as type-checking errors.
 - **Process groups (Unix):** `go test` runs with `Setpgid`; on timeout the
   whole group is killed. Other OSes only kill the `go` process.
 

@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"mutatest/internal/coverage"
 	"mutatest/internal/pipeline"
 	"mutatest/internal/report"
 )
@@ -44,7 +45,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	if opts.dryRun {
 		mutants, err := pipeline.List(ctx, cfg)
 		if err != nil {
-			return fail(stderr, err)
+			return failRun(stderr, err, opts.testOutput)
 		}
 		if err := report.WriteMutants(stdout, mutants); err != nil {
 			return fail(stderr, err)
@@ -54,10 +55,13 @@ func Main(args []string, stdout, stderr io.Writer) int {
 
 	entries, err := pipeline.Run(ctx, cfg)
 	if err != nil {
-		return fail(stderr, err)
+		return failRun(stderr, err, opts.testOutput)
 	}
 	if err := writeReports(stdout, entries, opts); err != nil {
 		return fail(stderr, err)
+	}
+	if opts.logOut != "" {
+		fmt.Fprintf(stderr, "mutatest: test logs written to %s\n", opts.logOut)
 	}
 
 	if opts.threshold > 0 {
@@ -95,4 +99,27 @@ func writeReports(stdout io.Writer, entries []report.Entry, opts options) error 
 func fail(stderr io.Writer, err error) int {
 	fmt.Fprintf(stderr, "mutatest: %v\n", err)
 	return exitError
+}
+
+// failRun reports a pipeline error. A failing baseline comes with the test
+// output, which is printed only with -test-output.
+func failRun(stderr io.Writer, err error, testOutput bool) int {
+	writeRunError(stderr, err, testOutput)
+	return exitError
+}
+
+func writeRunError(w io.Writer, err error, testOutput bool) {
+	fmt.Fprintf(w, "mutatest: %v\n", err)
+	var baseErr *coverage.BaselineError
+	if !errors.As(err, &baseErr) {
+		return
+	}
+	switch {
+	case testOutput:
+		if out := baseErr.Output(); out != "" {
+			fmt.Fprintf(w, "\n%s", out)
+		}
+	case baseErr.LogDir == "":
+		fmt.Fprintln(w, "mutatest: test output hidden; add -test-output to print it or -log-out <dir> to keep it")
+	}
 }

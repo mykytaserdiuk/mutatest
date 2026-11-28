@@ -5,12 +5,12 @@ Agents: read it before starting work, and update it when you finish
 something (move the item to "Done", say what changed and why it makes the
 project better). Design details and decisions stay in [IDEA.md](IDEA.md).
 
-Current version: **v0.2** (all tests green, including both end-to-end
-modules).
+Current version: **v0.3** (all tests green, including the end-to-end tests
+on `testdata/calc` and `testdata/inventory` and a real hanging mutant).
 
 ---
 
-## v0.3 — planned
+## v0.4 — planned
 
 Ordered by expected value. Each item: what changes, why it is better,
 notes for the implementer.
@@ -83,14 +83,69 @@ notes for the implementer.
 - Run mutatest on itself (`mutatest ./internal/...`) as an acceptance test
   and fix what it finds.
 - Timeouts under parallel load: the baseline is measured with one process;
-  consider scaling the timeout with `-workers`.
+  consider scaling the automatic timeout with `-workers` (builds on v0.3).
 - Windows: untested; test binaries are not killed on timeout there.
+- Go version independence: mutatest parses and type-checks with the
+  `go/parser` / `go/types` compiled into its binary, so a module that needs
+  a newer Go than mutatest was built with can use syntax mutatest cannot
+  read (today: warning, and such files are not mutated — see "Fixed after
+  v0.3"). Idea: build a small analysis helper with the module's toolchain,
+  or document building mutatest with `GOTOOLCHAIN=<module go>`.
 - Equivalent mutants: consider heuristics that skip obvious ones
   (e.g. `a > b` vs `a >= b` when both branches return the same value).
 
 ---
 
 ## Done
+
+### v0.3 — timeouts and test logs
+
+| What | How it made the project better |
+|---|---|
+| `-timeout d`: fixed per-mutant test timeout, passed to `go test -timeout` | A hanging mutant is stopped after e.g. 2s instead of baseline × 5 (could be 10 minutes). Go reports which test hung, and the mutant is `TIMEOUT`. |
+| Automatic timeout per mutant: `-timeout-factor` × pure test time of the affected packages (from the baseline's `-json` `Elapsed`), at least 5s, plus a build allowance for the hard kill | A mutant in a fast package no longer waits as long as the slowest suite of the whole project; build time no longer inflates the limit. |
+| Baseline timeout (`-baseline-timeout`, default 10m) with the still-running tests in the error | A hanging test suite fails with a clear explanation instead of looking stuck. |
+| Quiet console by default, `-test-output` to show test output | The console shows only mutatest's own messages; even a failing baseline's test output is hidden (with a hint to `-test-output` / `-log-out`) unless `-test-output` is given. |
+| `-log-out dir`: one log file per top-level test for the baseline and for every mutant, plus `_package.log` and `_mutant.txt` | Survivors and timeouts can be investigated afterwards without re-running anything; the JSON report links each mutant's `log_dir`. |
+| New packages `internal/gotest` (parse `go test -json`) and `internal/testlog` (write per-test logs) | One place for test-output parsing, shared by baseline, runner and logging. |
+| E2E test with a real hanging mutant (`i++ → i--` in `SumTo`, `-timeout 2s`) | Proves that timeouts are detected quickly and logs are written. |
+
+Decisions made in v0.3 (details in IDEA.md §10):
+
+- Mutant log directory name: `<file>_<line>_<col>_<mutator>_<id>` —
+  readable, and unique thanks to the stable mutant ID.
+- `-log-out` reuses a directory only if it contains the `.mutatest-logs`
+  marker of a previous run; other non-empty directories are refused, so
+  user files are never deleted.
+- Subtest output goes into the parent test's file; output of tests with the
+  same name in different packages shares a file, separated by
+  `# package …` headers.
+- `-timeout` and an explicit `-timeout-factor` together are rejected.
+
+Fixed after v0.3:
+
+- **A file the selected tests never execute could abort the whole run.**
+  Reported on a real project (`go 1.27.4`, one package with ~480 files):
+  `mutatest: mutant: …/devicehomeconnect.go:453:36: method must have no
+  type parameters`, although the selected test never runs that file.
+  Cause: (1) the module uses Go 1.27 syntax (type parameters on methods);
+  `go test` runs with Go 1.27.4 (`GOTOOLCHAIN=auto`), but mutatest parses
+  with the `go/parser` built into its binary (Go 1.26.5), which rejects it;
+  (2) `mutant.generatePackage` parses every file of a package before
+  coverage is looked at, and a parse error was fatal.
+  A test run also showed (3): the export data reader built into mutatest
+  (Go 1.26) panics on export data written by the Go 1.27 compiler
+  ("export data version 5 is greater than maximum supported version 2").
+  Now: a file that cannot be parsed is skipped with a warning (it says
+  whether the selected tests execute it); its partial syntax tree still
+  feeds type-checking, and all other files are mutated as before. In
+  addition mutatest warns up front when the module's `go` directive is
+  newer than the Go version it was built with, including the rebuild
+  command (`GOTOOLCHAIN=go1.27.4 go build -o bin/mutatest ./cmd/mutatest`),
+  and a panicking import becomes a type-checking warning (mutations that
+  need type information are skipped). Checked on the project: with the
+  Go 1.26 build the run continues with warnings; built with Go 1.27.4 there
+  are no warnings at all.
 
 ### v0.2 — more mutators, speed and CI support
 

@@ -29,6 +29,7 @@ type Package struct {
 type Result struct {
 	ModulePath string
 	ModuleDir  string
+	GoVersion  string              // the module's go directive, e.g. "1.27.4"
 	Packages   map[string]*Package // main-module packages by import path
 
 	exports map[string]string          // import path -> export data file
@@ -47,9 +48,10 @@ type listPackage struct {
 	ImportMap  map[string]string
 	Deps       []string
 	Module     *struct {
-		Path string
-		Main bool
-		Dir  string
+		Path      string
+		Main      bool
+		Dir       string
+		GoVersion string
 	}
 	Error *struct {
 		Err string
@@ -77,8 +79,8 @@ func Load(ctx context.Context, dir, tags string, patterns []string) (*Result, er
 }
 
 type mainModule struct {
-	path, dir string
-	pkgs      []*Package
+	path, dir, goVersion string
+	pkgs                 []*Package
 }
 
 // selectModule returns the main module whose directory contains dir (the
@@ -156,7 +158,7 @@ func parse(r io.Reader, dir string) (*Result, error) {
 		}
 		mod := mains[lp.Module.Dir]
 		if mod == nil {
-			mod = &mainModule{path: lp.Module.Path, dir: lp.Module.Dir}
+			mod = &mainModule{path: lp.Module.Path, dir: lp.Module.Dir, goVersion: lp.Module.GoVersion}
 			mains[lp.Module.Dir] = mod
 		}
 		mod.pkgs = append(mod.pkgs, &Package{
@@ -175,7 +177,7 @@ func parse(r io.Reader, dir string) (*Result, error) {
 	if mod == nil {
 		return nil, fmt.Errorf("discover: no package of the module containing %s matched", dir)
 	}
-	res.ModulePath, res.ModuleDir = mod.path, mod.dir
+	res.ModulePath, res.ModuleDir, res.GoVersion = mod.path, mod.dir, mod.goVersion
 	for _, p := range mod.pkgs {
 		res.Packages[p.ImportPath] = p
 	}

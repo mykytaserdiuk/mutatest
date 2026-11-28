@@ -1,9 +1,15 @@
 package cli
 
 import (
+	"errors"
 	"io"
 	"slices"
+	"strings"
 	"testing"
+	"time"
+
+	"mutatest/internal/coverage"
+	"mutatest/internal/gotest"
 )
 
 func TestParseFlags(t *testing.T) {
@@ -41,6 +47,72 @@ func TestParseFlags(t *testing.T) {
 	if o, err := parseFlags([]string{"-workers", "3", "-threshold", "80", "-json", "out.json"}, io.Discard); err != nil ||
 		o.workers != 3 || o.threshold != 80 || o.jsonPath != "out.json" {
 		t.Errorf("parseFlags = %+v, %v", o, err)
+	}
+}
+
+func TestParseFlagsV03(t *testing.T) {
+	o, err := parseFlags([]string{"-timeout", "30s", "-baseline-timeout", "2m", "-test-output", "-log-out", "logs"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.timeout != 30*time.Second || o.baselineTimeout != 2*time.Minute || !o.testOutput || o.logOut != "logs" {
+		t.Errorf("parseFlags = %+v", o)
+	}
+	cfg, err := o.config(io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Timeout != 30*time.Second || cfg.BaseTimeout != 2*time.Minute || cfg.LogDir != "logs" {
+		t.Errorf("config = %+v", cfg)
+	}
+
+	if o, _ := parseFlags(nil, io.Discard); o.timeout != 0 || o.baselineTimeout != coverage.DefaultBaselineTimeout {
+		t.Errorf("defaults: timeout %v, baseline timeout %v", o.timeout, o.baselineTimeout)
+	}
+	for _, bad := range [][]string{
+		{"-timeout", "10s", "-timeout-factor", "3"},
+		{"-timeout", "-1s"},
+		{"-baseline-timeout", "0"},
+	} {
+		if _, err := parseFlags(bad, io.Discard); err == nil {
+			t.Errorf("%v accepted", bad)
+		}
+	}
+}
+
+func TestWriteRunError(t *testing.T) {
+	baseErr := &coverage.BaselineError{
+		Events: gotest.Parse([]byte(`{"Action":"output","Package":"p","Test":"TestX","Output":"--- FAIL: TestX\n"}`)),
+		Err:    errors.New("exit status 1"),
+	}
+	tests := []struct {
+		name       string
+		err        error
+		testOutput bool
+		logDir     string
+		want, not  []string
+	}{
+		{"output hidden by default", baseErr, false, "", []string{"baseline tests failed", "add -test-output", "-log-out"}, []string{"--- FAIL"}},
+		{"hidden with logs", baseErr, false, "/tmp/logs/baseline", []string{"test logs: /tmp/logs/baseline"}, []string{"--- FAIL", "add -test-output"}},
+		{"-test-output shows output", baseErr, true, "", []string{"baseline tests failed", "--- FAIL: TestX"}, []string{"add -test-output"}},
+		{"other error", errors.New("boom"), false, "", []string{"mutatest: boom"}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			baseErr.LogDir = tt.logDir
+			var b strings.Builder
+			writeRunError(&b, tt.err, tt.testOutput)
+			for _, s := range tt.want {
+				if !strings.Contains(b.String(), s) {
+					t.Errorf("output lacks %q:\n%s", s, b.String())
+				}
+			}
+			for _, s := range tt.not {
+				if strings.Contains(b.String(), s) {
+					t.Errorf("output contains %q:\n%s", s, b.String())
+				}
+			}
+		})
 	}
 }
 

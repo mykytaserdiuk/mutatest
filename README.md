@@ -56,7 +56,11 @@ Flags must come **before** the arguments.
 | `-skip regexp` | | skip matching tests |
 | `-tags list` | | build tags for `go list` / `go test` |
 | `-mutators list` | all | comma-separated mutator IDs, see below |
-| `-timeout-factor F` | `5` | per-mutant timeout = baseline duration × F (minimum 10s) |
+| `-timeout-factor F` | `5` | automatic per-mutant timeout = F × test time of the affected packages (minimum 5s) |
+| `-timeout d` | | fixed per-mutant test timeout, e.g. `30s` (replaces `-timeout-factor`) |
+| `-baseline-timeout d` | `10m` | timeout for the baseline run |
+| `-test-output` | | print test output (of a failing baseline) to the console; hidden by default |
+| `-log-out dir` | | write the output of every test run to `dir`, one file per test |
 | `-workers N` | half the CPUs | mutants tested in parallel |
 | `-json file` | | also write a JSON report; `-json -` prints JSON instead of text |
 | `-threshold P` | | exit with code 3 if the mutation score is below P percent |
@@ -89,6 +93,50 @@ mutatest -workers 8 -json report.json -threshold 80 ./...
 
 Exit codes: `0` success, `1` error (e.g. failing baseline), `2` bad usage,
 `3` mutation score below `-threshold`.
+
+### Timeouts
+
+A mutant can make a test loop forever, so every mutant run is limited:
+
+- **automatic** (default): `-timeout-factor` × the pure test time of the
+  affected packages, measured in the baseline (without build time), at
+  least 5s;
+- **fixed**: `-timeout 30s` for every mutant.
+
+The value is passed to `go test -timeout`, so Go stops the test binary and
+prints which test hung; the mutant is reported as `TIMEOUT` (counts as
+detected). As a safety net mutatest kills the whole process group after the
+timeout plus an allowance for building. The baseline run has its own limit,
+`-baseline-timeout` (default 10m); if it is hit, the error names the tests
+that were still running.
+
+### Test logs and a quiet console
+
+By default the console shows only mutatest's own messages: test output is
+never printed, not even when the baseline fails (the error then points to
+`-test-output` and `-log-out`). `-test-output` prints a failing baseline's
+test output. `-log-out dir` keeps everything as files:
+
+```
+dir/
+  .mutatest-logs                       marker: dir was created by mutatest
+  baseline/
+    TestAdd.log                        one file per top-level test (subtests included)
+    _package.log                       output that belongs to no test
+  calc.go_31_23_incdec_4092a72cc0b4/   one directory per tested mutant
+    _mutant.txt                        file:line, change, status, duration, limits
+    TestSumTo.log                      e.g. "panic: test timed out after 2s"
+    _package.log                       build errors, package summary
+```
+
+```bash
+mutatest -log-out logs -timeout 30s ./...
+```
+
+→ the console shows only progress and the report; all test output is in
+`logs/`. A directory from a previous run (it contains `.mutatest-logs`) is
+emptied and reused; any other non-empty directory is refused, so your files
+are never deleted. The JSON report contains `log_dir` for each mutant.
 
 ### Ignoring mutants
 
@@ -225,6 +273,10 @@ In the JSON report the score is `summary.score` (`null` when `n/a`).
   parallel; use `-workers 1` then.
 - Every mutant re-runs the whole affected test packages (filtering by
   per-test coverage is planned).
+- mutatest reads your code with the Go version it was built with. If your
+  module needs a newer Go (e.g. `go 1.27`), files using newer syntax are
+  skipped with a warning; rebuild mutatest with your version:
+  `GOTOOLCHAIN=go1.27.4 go build -o bin/mutatest ./cmd/mutatest`.
 - Tested on macOS; on non-Unix systems a timeout kills only the `go`
   process, not the test binaries it started.
 

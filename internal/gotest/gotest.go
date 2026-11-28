@@ -1,0 +1,103 @@
+// Package gotest parses the output of `go test -json`.
+package gotest
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"strings"
+	"time"
+)
+
+// Event is one line of `go test -json` output (see `go doc test2json`).
+type Event struct {
+	Action     string
+	Package    string
+	ImportPath string // set on build-output / build-fail events
+	Test       string
+	Output     string
+	Elapsed    float64 // seconds, on pass/fail events
+}
+
+// Stderr is the Action given to lines that are not JSON events, such as
+// plain error output of the go command.
+const Stderr = "stderr"
+
+// Parse parses `go test -json` output. Non-JSON lines become events with
+// Action Stderr, so no output is lost.
+func Parse(raw []byte) []Event {
+	var evs []Event
+	sc := bufio.NewScanner(bytes.NewReader(raw))
+	sc.Buffer(make([]byte, 0, 64*1024), 16<<20)
+	for sc.Scan() {
+		line := sc.Bytes()
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 {
+			continue
+		}
+		if trimmed[0] == '{' {
+			var ev Event
+			if json.Unmarshal(trimmed, &ev) == nil {
+				evs = append(evs, ev)
+				continue
+			}
+		}
+		evs = append(evs, Event{Action: Stderr, Output: string(line) + "\n"})
+	}
+	return evs
+}
+
+// HasOutput reports whether ev carries printable output.
+func (ev Event) HasOutput() bool {
+	return ev.Action == "output" || ev.Action == "build-output" || ev.Action == Stderr
+}
+
+// Text reassembles the human-readable output of a run.
+func Text(evs []Event) string {
+	var b strings.Builder
+	for _, ev := range evs {
+		if ev.HasOutput() {
+			b.WriteString(ev.Output)
+		}
+	}
+	return b.String()
+}
+
+// PackageTimes returns the test run time of each package (without build
+// time), taken from the package-level pass/fail events.
+func PackageTimes(evs []Event) map[string]time.Duration {
+	out := make(map[string]time.Duration)
+	for _, ev := range evs {
+		if ev.Test == "" && ev.Package != "" && (ev.Action == "pass" || ev.Action == "fail") {
+			out[ev.Package] = time.Duration(ev.Elapsed * float64(time.Second))
+		}
+	}
+	return out
+}
+
+const timeoutPanic = "panic: test timed out after"
+
+// TimedOut reports whether a test binary hit its -timeout, and the tests
+// that were still running according to Go's panic message.
+func TimedOut(evs []Event) (bool, []string) {
+	text := Text(evs)
+	i := strings.Index(text, timeoutPanic)
+	if i < 0 {
+		return false, nil
+	}
+	var running []string
+	inList := false
+	for _, line := range strings.Split(text[i:], "\n")[1:] {
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case trimmed == "running tests:":
+			inList = true
+		case inList && strings.HasPrefix(line, "\t\t") && trimmed != "":
+			name, _, _ := strings.Cut(trimmed, " (")
+			running = append(running, name)
+		case inList:
+			return true, running
+		}
+	}
+	return true, running
+}

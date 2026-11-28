@@ -34,6 +34,7 @@ type jsonMutant struct {
 	After       string `json:"after"`
 	Status      string `json:"status"`
 	DurationMS  int64  `json:"duration_ms"`
+	LogDir      string `json:"log_dir,omitempty"`
 }
 
 // WriteJSON writes all entries and the summary as indented JSON.
@@ -68,6 +69,7 @@ func WriteJSON(w io.Writer, entries []Entry) error {
 			After:       m.After,
 			Status:      e.Status.String(),
 			DurationMS:  e.Duration.Milliseconds(),
+			LogDir:      e.LogDir,
 		}
 	}
 	enc := json.NewEncoder(w)

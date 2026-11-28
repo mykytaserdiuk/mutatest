@@ -39,6 +39,19 @@ func TestParseAndCovered(t *testing.T) {
 			t.Errorf("Covered(%s, %d, %d) = %v, want %v", tt.file, tt.line, tt.col, got, tt.want)
 		}
 	}
+
+	for file, want := range map[string]bool{
+		"example.com/m/a.go": true,
+		"example.com/m/b.go": true, // one of the duplicates was executed
+		"example.com/m/c.go": false,
+	} {
+		if got := p.FileCovered(file); got != want {
+			t.Errorf("FileCovered(%s) = %v, want %v", file, got, want)
+		}
+	}
+	if q, _ := Parse(strings.NewReader("mode: set\nexample.com/m/d.go:1.1,2.1 1 0\n")); q.FileCovered("example.com/m/d.go") {
+		t.Error("FileCovered = true for a file whose blocks were never executed")
+	}
 }
 
 func TestParseMalformed(t *testing.T) {

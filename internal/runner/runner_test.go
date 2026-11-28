@@ -1,6 +1,10 @@
 package runner
 
-import "testing"
+import (
+	"testing"
+
+	"mutatest/internal/gotest"
+)
 
 func TestClassify(t *testing.T) {
 	tests := []struct {
@@ -37,21 +41,21 @@ p/x.go:3:2: undefined: y
 {"Action":"fail","Package":"p"}`,
 			want: Killed,
 		},
+		{
+			name: "go test -timeout hit",
+			out: `{"Action":"output","Package":"p","Test":"TestLoop","Output":"panic: test timed out after 2s\n"}
+{"Action":"output","Package":"p","Test":"TestLoop","Output":"\trunning tests:\n"}
+{"Action":"output","Package":"p","Test":"TestLoop","Output":"\t\tTestLoop (2s)\n"}
+{"Action":"fail","Package":"p","Test":"TestLoop"}
+{"Action":"fail","Package":"p"}`,
+			want: Timeout,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := classify([]byte(tt.out)); got != tt.want {
+			if got := classify(gotest.Parse([]byte(tt.out))); got != tt.want {
 				t.Errorf("classify = %v, want %v", got, tt.want)
 			}
 		})
-	}
-}
-
-func TestTail(t *testing.T) {
-	if got := tail("abcdef", 10); got != "abcdef" {
-		t.Errorf("tail = %q", got)
-	}
-	if got := tail("abcdef", 3); got != "…def" {
-		t.Errorf("tail = %q", got)
 	}
 }

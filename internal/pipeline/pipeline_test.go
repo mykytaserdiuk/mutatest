@@ -7,10 +7,120 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"mutatest/internal/coverage"
 	"mutatest/internal/runner"
+	"mutatest/internal/testlog"
 )
+
+func TestTimeoutPolicy(t *testing.T) {
+	base := &coverage.Baseline{
+		Duration:     20 * time.Second,
+		PackageTimes: map[string]time.Duration{"a": 4 * time.Second, "b": 1 * time.Second, "c": 0},
+	}
+
+	auto := newTimeoutPolicy(Config{TimeoutFactor: 3}, base)
+	tests := []struct {
+		pkgs       []string
+		test, kill time.Duration
+	}{
+		{[]string{"a"}, 12 * time.Second, 28 * time.Second},      // 3 × 4s; build = 20s - 4s
+		{[]string{"a", "b"}, 15 * time.Second, 31 * time.Second}, // 3 × (4s + 1s)
+		{[]string{"c"}, 5 * time.Second, 21 * time.Second},       // minimum test timeout
+		{[]string{"unknown"}, 5 * time.Second, 21 * time.Second},
+	}
+	for _, tt := range tests {
+		if got := auto.limit(tt.pkgs); got.Test != tt.test || got.Kill != tt.kill {
+			t.Errorf("auto limit(%v) = %+v, want test %v kill %v", tt.pkgs, got, tt.test, tt.kill)
+		}
+	}
+
+	fixed := newTimeoutPolicy(Config{Timeout: 2 * time.Second}, base)
+	if got := fixed.limit([]string{"a"}); got.Test != 2*time.Second || got.Kill != 18*time.Second {
+		t.Errorf("fixed limit = %+v", got)
+	}
+
+	fast := newTimeoutPolicy(Config{}, &coverage.Baseline{Duration: time.Second, PackageTimes: map[string]time.Duration{"a": time.Second}})
+	if got := fast.limit([]string{"a"}); got.Kill-got.Test != minBuildAllowance {
+		t.Errorf("build allowance = %v, want minimum %v", got.Kill-got.Test, minBuildAllowance)
+	}
+}
+
+func TestToolchainWarning(t *testing.T) {
+	tests := []struct {
+		module, built string
+		warn          bool
+	}{
+		{"1.27.4", "go1.26.5", true},
+		{"1.27", "go1.26.5", true},
+		{"1.26", "go1.26.5", false},
+		{"1.26.5", "go1.26.5", false},
+		{"1.21", "go1.26.5", false},
+		{"", "go1.26.5", false},
+		{"1.27.4", "devel go1.27-abc", false}, // unknown build version: no guess
+	}
+	for _, tt := range tests {
+		got := toolchainWarning(tt.module, tt.built)
+		if (got != "") != tt.warn {
+			t.Errorf("toolchainWarning(%q, %q) = %q, want warning %v", tt.module, tt.built, got, tt.warn)
+		}
+		if tt.warn && !strings.Contains(got, "GOTOOLCHAIN=go"+tt.module) {
+			t.Errorf("warning lacks rebuild hint: %q", got)
+		}
+	}
+}
+
+// TestTimeoutAndLogs runs a mutant that loops forever (i++ → i-- in SumTo)
+// with -timeout 2s and -log-out, and checks that Go's timeout is detected
+// quickly and that the logs are written per test.
+func TestTimeoutAndLogs(t *testing.T) {
+	if testing.Short() {
+		t.Skip("end-to-end test runs go test")
+	}
+	logDir := filepath.Join(t.TempDir(), "logs")
+	start := time.Now()
+	entries, err := Run(context.Background(), Config{
+		Dir:      calcDir(t),
+		Mutators: []string{"incdec"},
+		Timeout:  2 * time.Second,
+		LogDir:   logDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Status != runner.Timeout {
+		t.Fatalf("entries = %+v, want one TIMEOUT", entries)
+	}
+	if elapsed := time.Since(start); elapsed > 60*time.Second {
+		t.Errorf("run took %v; the 2s timeout was not applied", elapsed)
+	}
+
+	for _, name := range []string{testlog.Marker, "baseline/TestSumTo.log", "baseline/TestAdd.log"} {
+		if _, err := os.Stat(filepath.Join(logDir, name)); err != nil {
+			t.Errorf("missing %s: %v", name, err)
+		}
+	}
+	e := entries[0]
+	if !strings.HasPrefix(filepath.Base(e.LogDir), "calc.go_31_") || filepath.Dir(e.LogDir) != logDir {
+		t.Errorf("mutant log dir = %s", e.LogDir)
+	}
+	info, err := os.ReadFile(filepath.Join(e.LogDir, "_mutant.txt"))
+	if err != nil || !strings.Contains(string(info), "status:   TIMEOUT") {
+		t.Errorf("_mutant.txt = %q, %v", info, err)
+	}
+	var found bool
+	files, _ := os.ReadDir(e.LogDir)
+	for _, f := range files {
+		data, _ := os.ReadFile(filepath.Join(e.LogDir, f.Name()))
+		found = found || strings.Contains(string(data), "test timed out after 2s")
+	}
+	if !found {
+		t.Errorf("no log in %s contains Go's timeout panic", e.LogDir)
+	}
+}
 
 func calcDir(t *testing.T) string {
 	t.Helper()

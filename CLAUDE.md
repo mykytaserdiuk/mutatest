@@ -85,7 +85,8 @@ Milestones and progress go into TODO.md, not into this file.
   stack) and must only propose mutations that compile. Register new ones in
   `mutator.All()`, add table-driven cases to `mutator_test.go` (including
   cases that must produce no mutation), and update the README tables.
-- Layout per IDEA.md §7: `cmd/mutatest`, `internal/{discover,coverage,mutator,mutant,overlay,runner,report}`.
+- Layout per IDEA.md §7: `cmd/mutatest`, `internal/{cli,pipeline,discover,coverage,mutator,mutant,overlay,runner,report,gotest,testlog}`.
+  All `go test` runs use `-json`; parse their output only via `internal/gotest`.
 - Prefer the standard library. Allowed: `golang.org/x/tools`
   (e.g. `cover`, `go/packages`, `go/ast/astutil`). Any other dependency needs
   a justification.

@@ -16,6 +16,7 @@ type Entry struct {
 	Mutant   mutant.Mutant
 	Status   runner.Status
 	Duration time.Duration
+	LogDir   string // directory with the test logs of this mutant (-log-out)
 }
 
 // Summary counts entries per status.

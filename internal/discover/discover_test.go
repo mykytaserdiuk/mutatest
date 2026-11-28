@@ -8,7 +8,7 @@ import (
 )
 
 const listOutput = `
-{"ImportPath":"example.com/m/a","Name":"a","Dir":"/src/a","GoFiles":["a.go"],"Export":"/cache/a","Module":{"Path":"example.com/m","Main":true,"Dir":"/src"}}
+{"ImportPath":"example.com/m/a","Name":"a","Dir":"/src/a","GoFiles":["a.go"],"Export":"/cache/a","Module":{"Path":"example.com/m","Main":true,"Dir":"/src","GoVersion":"1.27.4"}}
 {"ImportPath":"fmt","Name":"fmt","Standard":true,"Export":"/cache/fmt"}
 {"ImportPath":"example.com/dep","Name":"dep","Dir":"/mod/dep","GoFiles":["dep.go"],"Export":"/cache/dep","Module":{"Path":"example.com/dep","Main":false,"Dir":"/mod/dep"}}
 {"ImportPath":"example.com/m/b","Name":"b","Dir":"/src/b","GoFiles":["b.go"],"Export":"/cache/b","Module":{"Path":"example.com/m","Main":true,"Dir":"/src"}}
@@ -22,8 +22,8 @@ func TestParse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.ModulePath != "example.com/m" || res.ModuleDir != "/src" {
-		t.Errorf("module = %q in %q, want example.com/m in /src", res.ModulePath, res.ModuleDir)
+	if res.ModulePath != "example.com/m" || res.ModuleDir != "/src" || res.GoVersion != "1.27.4" {
+		t.Errorf("module = %q in %q (go %q), want example.com/m in /src (go 1.27.4)", res.ModulePath, res.ModuleDir, res.GoVersion)
 	}
 
 	var got []string

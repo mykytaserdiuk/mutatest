@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"mutatest/internal/gotest"
 )
 
 // Block is one entry of a Go coverage profile.
@@ -81,34 +83,85 @@ func (p *Profile) Covered(file string, line, col int) bool {
 	return false
 }
 
+// FileCovered reports whether any block of file was executed.
+func (p *Profile) FileCovered(file string) bool {
+	for _, b := range p.blocks[file] {
+		if b.Count > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (b Block) contains(line, col int) bool {
 	afterStart := line > b.StartLine || (line == b.StartLine && col >= b.StartCol)
 	beforeEnd := line < b.EndLine || (line == b.EndLine && col <= b.EndCol)
 	return afterStart && beforeEnd
 }
 
+// DefaultBaselineTimeout matches the default -timeout of go test.
+const DefaultBaselineTimeout = 10 * time.Minute
+
 // BaselineConfig describes the unmutated test run.
 type BaselineConfig struct {
-	Dir      string   // working directory for go test
-	Tags     string   // build tags
-	Run      string   // -run regexp
-	Skip     string   // -skip regexp
-	CoverPkg string   // -coverpkg pattern, e.g. "example.com/m/..."
-	Patterns []string // packages to test
-	TmpDir   string   // where the profile is written
+	Dir      string        // working directory for go test
+	Tags     string        // build tags
+	Run      string        // -run regexp
+	Skip     string        // -skip regexp
+	CoverPkg string        // -coverpkg pattern, e.g. "example.com/m/..."
+	Patterns []string      // packages to test
+	TmpDir   string        // where the profile is written
+	Timeout  time.Duration // go test -timeout (0: DefaultBaselineTimeout)
 }
 
 // Baseline is the outcome of a successful baseline run.
 type Baseline struct {
-	Profile  *Profile
-	Duration time.Duration
+	Profile      *Profile
+	Duration     time.Duration            // wall time including builds
+	PackageTimes map[string]time.Duration // test time per package, without builds
+	Events       []gotest.Event           // full go test -json output
 }
 
+// BaselineError reports a failing or hanging baseline run. Error() is a
+// one-line summary; the test output is in Events (see Output).
+type BaselineError struct {
+	Events   []gotest.Event
+	TimedOut bool
+	Timeout  time.Duration
+	Running  []string // tests still running when the timeout hit
+	LogDir   string   // set by the caller if the output was written to files
+	Err      error
+}
+
+func (e *BaselineError) Error() string {
+	msg := "baseline tests failed"
+	if e.TimedOut {
+		msg = fmt.Sprintf("baseline tests timed out after %s", e.Timeout)
+		if len(e.Running) > 0 {
+			msg += " (still running: " + strings.Join(e.Running, ", ") + ")"
+		}
+	}
+	msg += "; they must pass before mutation testing"
+	if e.LogDir != "" {
+		msg += "; test logs: " + e.LogDir
+	}
+	return "coverage: " + msg
+}
+
+func (e *BaselineError) Unwrap() error { return e.Err }
+
+// Output returns the human-readable test output of the failed run.
+func (e *BaselineError) Output() string { return gotest.Text(e.Events) }
+
 // RunBaseline runs the selected tests without mutations. They must pass;
-// otherwise mutation testing is meaningless and an error is returned.
+// otherwise mutation testing is meaningless and a *BaselineError is returned.
 func RunBaseline(ctx context.Context, cfg BaselineConfig) (*Baseline, error) {
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = DefaultBaselineTimeout
+	}
 	profile := filepath.Join(cfg.TmpDir, "baseline.cover")
-	args := []string{"test", "-count=1", "-covermode=set",
+	args := []string{"test", "-json", "-count=1", "-timeout=" + timeout.String(), "-covermode=set",
 		"-coverpkg=" + cfg.CoverPkg, "-coverprofile=" + profile}
 	if cfg.Tags != "" {
 		args = append(args, "-tags", cfg.Tags)
@@ -129,8 +182,10 @@ func RunBaseline(ctx context.Context, cfg BaselineConfig) (*Baseline, error) {
 	start := time.Now()
 	err := cmd.Run()
 	dur := time.Since(start)
+	evs := gotest.Parse(out.Bytes())
 	if err != nil {
-		return nil, fmt.Errorf("coverage: baseline tests must pass before mutation testing: %w\n%s", err, out.String())
+		timedOut, running := gotest.TimedOut(evs)
+		return nil, &BaselineError{Events: evs, TimedOut: timedOut, Timeout: timeout, Running: running, Err: err}
 	}
 
 	f, err := os.Open(profile)
@@ -142,5 +197,5 @@ func RunBaseline(ctx context.Context, cfg BaselineConfig) (*Baseline, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Baseline{Profile: p, Duration: dur}, nil
+	return &Baseline{Profile: p, Duration: dur, PackageTimes: gotest.PackageTimes(evs), Events: evs}, nil
 }

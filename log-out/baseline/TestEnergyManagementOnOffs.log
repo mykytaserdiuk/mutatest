@@ -1,0 +1,116 @@
+# package everhome.de/brain
+=== RUN   TestEnergyManagementOnOffs
+2026/11/28 20:13:24 prio no priorities [protocol energyManagement]
+2026/11/28 20:13:24 prio no priorities [protocol energyManagement]
+=== RUN   TestEnergyManagementOnOffs/DeviceCheckDataModule[states.general=off]_1
+--- PASS: TestEnergyManagementOnOffs/DeviceCheckDataModule[states.general=off]_1 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/DeviceCheckDataModule[states.general=off]_2
+--- PASS: TestEnergyManagementOnOffs/DeviceCheckDataModule[states.general=off]_2 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/ParentPowerUpdateModule[power=-301]_3
+2026/11/28 20:13:24 prio run started [protocol energyManagement priorities count 2]
+2026/11/28 20:13:24 prio data processed [protocol energyManagement profile onoff deviceid 2 excessPower 301]
+2026/11/28 20:13:24 prio data processed [protocol energyManagement profile onoff deviceid 3 excessPower 301]
+2026/11/28 20:13:24 prio not satisfied [protocol energyManagement profile onoff deviceid 3 excessPower 301]
+2026/11/28 20:13:24 prio not satisfied [protocol energyManagement profile onoff deviceid 2 excessPower 301]
+2026/11/28 20:13:24 prio processing [protocol energyManagement profile onoff deviceid 2 excessPower 301]
+2026/11/28 20:13:24 prio satisfied [protocol energyManagement profile onoff deviceid 2 excessPower 301]
+2026/11/28 20:13:24 prio processing [protocol energyManagement profile onoff deviceid 3 excessPower 301]
+2026/11/28 20:13:24 prio below minimum power [protocol energyManagement profile onoff deviceid 3 excessPower 301 powerMin 400]
+2026/11/28 20:13:24 prio run finished [protocol energyManagement]
+--- PASS: TestEnergyManagementOnOffs/ParentPowerUpdateModule[power=-301]_3 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/WaitingModule[0s]_4
+--- PASS: TestEnergyManagementOnOffs/WaitingModule[0s]_4 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/DeviceCheckDataModule[states.general=on]_5
+--- PASS: TestEnergyManagementOnOffs/DeviceCheckDataModule[states.general=on]_5 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/DeviceCheckDataModule[states.lastinitiator.type=energyManagement]_6
+--- PASS: TestEnergyManagementOnOffs/DeviceCheckDataModule[states.lastinitiator.type=energyManagement]_6 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/DeviceCheckDataModule[states.general=off]_7
+--- PASS: TestEnergyManagementOnOffs/DeviceCheckDataModule[states.general=off]_7 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/ParentPowerUpdateModule[power=-100]_8
+2026/11/28 20:13:24 prio run started [protocol energyManagement priorities count 2]
+2026/11/28 20:13:24 prio data processed [protocol energyManagement profile onoff deviceid 2 excessPower 100]
+2026/11/28 20:13:24 prio data processed [protocol energyManagement profile onoff deviceid 3 excessPower 100]
+2026/11/28 20:13:24 prio not satisfied [protocol energyManagement profile onoff deviceid 3 excessPower 100]
+2026/11/28 20:13:24 prio already satisfied [protocol energyManagement profile onoff deviceid 2]
+2026/11/28 20:13:24 prio processing [protocol energyManagement profile onoff deviceid 3 excessPower 100]
+2026/11/28 20:13:24 prio below minimum power [protocol energyManagement profile onoff deviceid 3 excessPower 100 powerMin 400]
+2026/11/28 20:13:24 prio run finished [protocol energyManagement]
+--- PASS: TestEnergyManagementOnOffs/ParentPowerUpdateModule[power=-100]_8 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/WaitingModule[0s]_9
+--- PASS: TestEnergyManagementOnOffs/WaitingModule[0s]_9 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/DeviceCheckDataModule[states.general=on]_10
+--- PASS: TestEnergyManagementOnOffs/DeviceCheckDataModule[states.general=on]_10 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/DeviceCheckDataModule[states.general=off]_11
+--- PASS: TestEnergyManagementOnOffs/DeviceCheckDataModule[states.general=off]_11 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/ParentPowerUpdateModule[power=-500]_12
+2026/11/28 20:13:24 prio run started [protocol energyManagement priorities count 2]
+2026/11/28 20:13:24 prio data processed [protocol energyManagement profile onoff deviceid 2 excessPower 500]
+2026/11/28 20:13:24 prio data processed [protocol energyManagement profile onoff deviceid 3 excessPower 500]
+2026/11/28 20:13:24 prio not satisfied [protocol energyManagement profile onoff deviceid 3 excessPower 500]
+2026/11/28 20:13:24 prio already satisfied [protocol energyManagement profile onoff deviceid 2]
+2026/11/28 20:13:24 prio processing [protocol energyManagement profile onoff deviceid 3 excessPower 500]
+2026/11/28 20:13:24 prio satisfied [protocol energyManagement profile onoff deviceid 3 excessPower 500]
+2026/11/28 20:13:24 prio run finished [protocol energyManagement]
+--- PASS: TestEnergyManagementOnOffs/ParentPowerUpdateModule[power=-500]_12 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/WaitingModule[0s]_13
+--- PASS: TestEnergyManagementOnOffs/WaitingModule[0s]_13 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/DeviceCheckDataModule[states.general=on]_14
+--- PASS: TestEnergyManagementOnOffs/DeviceCheckDataModule[states.general=on]_14 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/DeviceCheckDataModule[states.lastinitiator.type=energyManagement]_15
+--- PASS: TestEnergyManagementOnOffs/DeviceCheckDataModule[states.lastinitiator.type=energyManagement]_15 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/DeviceCheckDataModule[states.general=on]_16
+--- PASS: TestEnergyManagementOnOffs/DeviceCheckDataModule[states.general=on]_16 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/DeviceCheckDataModule[states.lastinitiator.type=energyManagement]_17
+--- PASS: TestEnergyManagementOnOffs/DeviceCheckDataModule[states.lastinitiator.type=energyManagement]_17 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/ParentPowerUpdateModule[power=1]_18
+2026/11/28 20:13:24 prio run started [protocol energyManagement priorities count 2]
+2026/11/28 20:13:24 prio data processed [protocol energyManagement profile onoff deviceid 2 excessPower -1]
+2026/11/28 20:13:24 prio data processed [protocol energyManagement profile onoff deviceid 3 excessPower -1]
+2026/11/28 20:13:24 prio desatisfy [protocol energyManagement profile onoff deviceid 3 excessPower -1]
+--- PASS: TestEnergyManagementOnOffs/ParentPowerUpdateModule[power=1]_18 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/WaitingModule[0s]_19
+--- PASS: TestEnergyManagementOnOffs/WaitingModule[0s]_19 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/DeviceCheckDataModule[states.general=on]_20
+--- PASS: TestEnergyManagementOnOffs/DeviceCheckDataModule[states.general=on]_20 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/DeviceCheckDataModule[states.lastinitiator.type=energyManagement]_21
+--- PASS: TestEnergyManagementOnOffs/DeviceCheckDataModule[states.lastinitiator.type=energyManagement]_21 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/DeviceCheckDataModule[states.general=off]_22
+--- PASS: TestEnergyManagementOnOffs/DeviceCheckDataModule[states.general=off]_22 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/DeviceCheckDataModule[states.lastinitiator.type=energyManagement]_23
+--- PASS: TestEnergyManagementOnOffs/DeviceCheckDataModule[states.lastinitiator.type=energyManagement]_23 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/ParentPowerUpdateModule[power=2]_24
+2026/11/28 20:13:24 prio run started [protocol energyManagement priorities count 2]
+2026/11/28 20:13:24 prio data processed [protocol energyManagement profile onoff deviceid 2 excessPower -2]
+2026/11/28 20:13:24 prio data processed [protocol energyManagement profile onoff deviceid 3 excessPower -2]
+2026/11/28 20:13:24 prio not satisfied [protocol energyManagement profile onoff deviceid 3 excessPower -2]
+2026/11/28 20:13:24 prio no excess power [protocol energyManagement profile onoff deviceid 2 excessPower -2]
+2026/11/28 20:13:24 prio run finished [protocol energyManagement]
+--- PASS: TestEnergyManagementOnOffs/ParentPowerUpdateModule[power=2]_24 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/WaitingModule[0s]_25
+--- PASS: TestEnergyManagementOnOffs/WaitingModule[0s]_25 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/DeviceCheckDataModule[states.general=on]_26
+--- PASS: TestEnergyManagementOnOffs/DeviceCheckDataModule[states.general=on]_26 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/DeviceCheckDataModule[states.lastinitiator.type=energyManagement]_27
+--- PASS: TestEnergyManagementOnOffs/DeviceCheckDataModule[states.lastinitiator.type=energyManagement]_27 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/DeviceCheckDataModule[states.general=off]_28
+--- PASS: TestEnergyManagementOnOffs/DeviceCheckDataModule[states.general=off]_28 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/DeviceCheckDataModule[states.lastinitiator.type=energyManagement]_29
+--- PASS: TestEnergyManagementOnOffs/DeviceCheckDataModule[states.lastinitiator.type=energyManagement]_29 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/DeviceSetDataModule[[3]states.lastinitiator.type=user]_30
+--- PASS: TestEnergyManagementOnOffs/DeviceSetDataModule[[3]states.lastinitiator.type=user]_30 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/DeviceSetDataModule[[3]states.general=on]_31
+--- PASS: TestEnergyManagementOnOffs/DeviceSetDataModule[[3]states.general=on]_31 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/ParentPowerUpdateModule[power=3]_32
+2026/11/28 20:13:24 prio run started [protocol energyManagement priorities count 2]
+2026/11/28 20:13:24 prio data processed [protocol energyManagement profile onoff deviceid 2 excessPower -3]
+2026/11/28 20:13:24 prio data processed [protocol energyManagement profile onoff deviceid 3 excessPower -3]
+2026/11/28 20:13:24 prio no excess power [protocol energyManagement profile onoff deviceid 2 excessPower -3]
+2026/11/28 20:13:24 prio run finished [protocol energyManagement]
+--- PASS: TestEnergyManagementOnOffs/ParentPowerUpdateModule[power=3]_32 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/WaitingModule[0s]_33
+--- PASS: TestEnergyManagementOnOffs/WaitingModule[0s]_33 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/DeviceCheckDataModule[states.general=on]_34
+--- PASS: TestEnergyManagementOnOffs/DeviceCheckDataModule[states.general=on]_34 (0.00s)
+=== RUN   TestEnergyManagementOnOffs/DeviceCheckDataModule[states.lastinitiator.type=user]_35
+--- PASS: TestEnergyManagementOnOffs/DeviceCheckDataModule[states.lastinitiator.type=user]_35 (0.00s)
+--- PASS: TestEnergyManagementOnOffs (5.22s)

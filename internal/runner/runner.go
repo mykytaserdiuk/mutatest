@@ -3,15 +3,15 @@
 package runner
 
 import (
-	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
 	"time"
+
+	"mutatest/internal/gotest"
 )
 
 // Status is the outcome for one mutant.
@@ -46,29 +46,37 @@ func (s Status) String() string {
 
 // Config holds the settings shared by all mutant runs.
 type Config struct {
-	Dir     string // working directory for go test
-	Tags    string
-	Run     string
-	Skip    string
-	Timeout time.Duration
+	Dir  string // working directory for go test
+	Tags string
+	Run  string
+	Skip string
+}
+
+// Limit bounds one mutant run.
+type Limit struct {
+	// Test is passed to go test -timeout: Go stops the test binary after
+	// this time and prints which test hung.
+	Test time.Duration
+	// Kill is the hard limit for the whole go test command, including the
+	// build; mutatest kills the process group when it is reached.
+	Kill time.Duration
 }
 
 // Outcome is the result of running the tests against one mutant.
 type Outcome struct {
 	Status   Status
 	Duration time.Duration
-	Output   string // tail of the go test output, for debugging
+	Events   []gotest.Event // full go test -json output
 }
-
-const maxOutput = 4000
 
 // Run tests pkgs with the overlay file applied. An error is returned only
 // if the run itself could not be performed or ctx was cancelled.
-func Run(ctx context.Context, cfg Config, overlayPath string, pkgs []string) (Outcome, error) {
-	runCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+func Run(ctx context.Context, cfg Config, overlayPath string, pkgs []string, lim Limit) (Outcome, error) {
+	runCtx, cancel := context.WithTimeout(ctx, lim.Kill)
 	defer cancel()
 
-	args := []string{"test", "-json", "-count=1", "-failfast", "-vet=off", "-overlay=" + overlayPath}
+	args := []string{"test", "-json", "-count=1", "-failfast", "-vet=off",
+		"-timeout=" + lim.Test.String(), "-overlay=" + overlayPath}
 	if cfg.Tags != "" {
 		args = append(args, "-tags", cfg.Tags)
 	}
@@ -90,7 +98,7 @@ func Run(ctx context.Context, cfg Config, overlayPath string, pkgs []string) (Ou
 
 	start := time.Now()
 	err := cmd.Run()
-	o := Outcome{Duration: time.Since(start), Output: tail(out.String(), maxOutput)}
+	o := Outcome{Duration: time.Since(start), Events: gotest.Parse(out.Bytes())}
 
 	switch {
 	case ctx.Err() != nil:
@@ -106,30 +114,17 @@ func Run(ctx context.Context, cfg Config, overlayPath string, pkgs []string) (Ou
 	if !errors.As(err, &exitErr) {
 		return o, fmt.Errorf("runner: go test: %w", err)
 	}
-	o.Status = classify(out.Bytes())
+	o.Status = classify(o.Events)
 	return o, nil
 }
 
-type testEvent struct {
-	Action string
-	Test   string
-	Output string
-}
-
-// classify inspects `go test -json` output of a failed run.
-func classify(out []byte) Status {
+// classify inspects the events of a failed run.
+func classify(evs []gotest.Event) Status {
+	if timedOut, _ := gotest.TimedOut(evs); timedOut {
+		return Timeout
+	}
 	var testFailed, buildFailed bool
-	sc := bufio.NewScanner(bytes.NewReader(out))
-	sc.Buffer(make([]byte, 0, 64*1024), 4<<20)
-	for sc.Scan() {
-		line := bytes.TrimSpace(sc.Bytes())
-		if len(line) == 0 || line[0] != '{' {
-			continue // plain stderr output
-		}
-		var ev testEvent
-		if json.Unmarshal(line, &ev) != nil {
-			continue
-		}
+	for _, ev := range evs {
 		switch {
 		case ev.Action == "fail" && ev.Test != "":
 			testFailed = true
@@ -149,11 +144,4 @@ func classify(out []byte) Status {
 		// TestMain exit, ...): the mutant was still detected.
 		return Killed
 	}
-}
-
-func tail(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return "…" + s[len(s)-n:]
 }

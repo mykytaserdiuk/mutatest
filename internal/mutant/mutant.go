@@ -114,6 +114,8 @@ func generatePackage(res *discover.Result, pkg *discover.Package, opts Options) 
 	fset := token.NewFileSet()
 	files := make([]*ast.File, 0, len(pkg.GoFiles))
 	srcs := make([][]byte, 0, len(pkg.GoFiles))
+	paths := make([]string, 0, len(pkg.GoFiles))
+	unparsed := make(map[*ast.File]bool)
 	for _, path := range pkg.GoFiles {
 		src, err := os.ReadFile(path)
 		if err != nil {
@@ -121,10 +123,23 @@ func generatePackage(res *discover.Result, pkg *discover.Package, opts Options) 
 		}
 		f, err := parser.ParseFile(fset, path, src, parser.ParseComments|parser.SkipObjectResolution)
 		if err != nil {
-			return nil, fmt.Errorf("mutant: %w", err)
+			// The go command built and ran this file in the baseline, so a
+			// parse error means mutatest's own go/parser is older than the
+			// module's Go version. Such a file is never mutated; its partial
+			// AST still helps type-checking the rest of the package.
+			if opts.Coverage == nil || opts.Coverage.FileCovered(pkg.ImportPath+"/"+filepath.Base(path)) {
+				opts.warnf("cannot parse %s, its code is not mutated: %v", path, err)
+			} else {
+				opts.warnf("cannot parse %s (not executed by the selected tests, skipped): %v", path, err)
+			}
+			if f == nil {
+				continue
+			}
+			unparsed[f] = true
 		}
 		files = append(files, f)
 		srcs = append(srcs, src)
+		paths = append(paths, path)
 	}
 
 	info := &types.Info{
@@ -134,7 +149,7 @@ func generatePackage(res *discover.Result, pkg *discover.Package, opts Options) 
 	}
 	var typeErr error
 	conf := types.Config{
-		Importer: importer.ForCompiler(fset, "gc", res.Lookup(pkg)),
+		Importer: safeImporter{importer.ForCompiler(fset, "gc", res.Lookup(pkg)).(types.ImporterFrom)},
 		Error: func(err error) {
 			if typeErr == nil {
 				typeErr = err
@@ -148,14 +163,14 @@ func generatePackage(res *discover.Result, pkg *discover.Package, opts Options) 
 
 	var out []Mutant
 	for i, f := range files {
-		if ast.IsGenerated(f) {
+		if unparsed[f] || ast.IsGenerated(f) {
 			continue
 		}
 		ig := parseIgnores(fset, f, srcs[i])
 		if ig.file {
 			continue
 		}
-		path := pkg.GoFiles[i]
+		path := paths[i]
 		rel, err := filepath.Rel(res.ModuleDir, path)
 		if err != nil {
 			rel = path
@@ -177,6 +192,25 @@ func generatePackage(res *discover.Result, pkg *discover.Package, opts Options) 
 		})
 	}
 	return out, nil
+}
+
+// safeImporter turns a panic of the export data reader into an error. The
+// reader built into mutatest panics on export data written by a newer Go
+// compiler ("export data version N is greater than maximum supported");
+// that must only degrade type information, not crash the run.
+type safeImporter struct{ imp types.ImporterFrom }
+
+func (s safeImporter) Import(path string) (*types.Package, error) {
+	return s.ImportFrom(path, "", 0)
+}
+
+func (s safeImporter) ImportFrom(path, dir string, mode types.ImportMode) (pkg *types.Package, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			pkg, err = nil, fmt.Errorf("import %q: %v", path, r)
+		}
+	}()
+	return s.imp.ImportFrom(path, dir, mode)
 }
 
 func (fc fileCtx) newMutant(mutatorID string, mt mutator.Mutation) Mutant {

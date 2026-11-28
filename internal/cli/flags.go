@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
+	"mutatest/internal/coverage"
 	"mutatest/internal/mutator"
 	"mutatest/internal/pipeline"
 	"mutatest/internal/report"
@@ -14,18 +16,22 @@ import (
 
 // options are the parsed command-line flags.
 type options struct {
-	dir           string
-	run, skip     string
-	tags          string
-	mutators      string
-	timeoutFactor float64
-	workers       int
-	jsonPath      string
-	threshold     float64
-	dryRun        bool
-	keep          bool
-	verbose       bool
-	patterns      []string
+	dir             string
+	run, skip       string
+	tags            string
+	mutators        string
+	timeoutFactor   float64
+	timeout         time.Duration
+	baselineTimeout time.Duration
+	workers         int
+	jsonPath        string
+	threshold       float64
+	testOutput      bool
+	logOut          string
+	dryRun          bool
+	keep            bool
+	verbose         bool
+	patterns        []string
 }
 
 func parseFlags(args []string, stderr io.Writer) (options, error) {
@@ -37,10 +43,14 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	fs.StringVar(&o.skip, "skip", "", "skip tests matching this regexp (like go test -skip)")
 	fs.StringVar(&o.tags, "tags", "", "comma-separated build tags")
 	fs.StringVar(&o.mutators, "mutators", "", "comma-separated mutator IDs (default: all of "+strings.Join(mutator.IDs(), ",")+")")
-	fs.Float64Var(&o.timeoutFactor, "timeout-factor", 5, "per-mutant timeout as a multiple of the baseline duration (minimum 10s)")
+	fs.Float64Var(&o.timeoutFactor, "timeout-factor", 5, "automatic per-mutant timeout: this factor × test time of the affected packages (minimum 5s)")
+	fs.DurationVar(&o.timeout, "timeout", 0, "fixed per-mutant test timeout, e.g. 30s (replaces -timeout-factor)")
+	fs.DurationVar(&o.baselineTimeout, "baseline-timeout", coverage.DefaultBaselineTimeout, "timeout for the baseline test run")
 	fs.IntVar(&o.workers, "workers", pipeline.DefaultWorkers(), "number of mutants tested in parallel")
 	fs.StringVar(&o.jsonPath, "json", "", "also write a JSON report to this file (\"-\": JSON to stdout instead of text)")
 	fs.Float64Var(&o.threshold, "threshold", 0, "exit with code 3 if the mutation score (percent) is below this value")
+	fs.BoolVar(&o.testOutput, "test-output", false, "print test output (of a failing baseline) to the console; hidden by default")
+	fs.StringVar(&o.logOut, "log-out", "", "write the output of every test run to this directory, one file per test")
 	fs.BoolVar(&o.dryRun, "dry-run", false, "list mutants without running them")
 	fs.BoolVar(&o.keep, "keep", false, "keep temporary mutant files for debugging")
 	fs.BoolVar(&o.verbose, "v", false, "verbose output: progress and all mutants")
@@ -60,6 +70,8 @@ Flags must come before the arguments.
 	if err := fs.Parse(args); err != nil {
 		return o, err
 	}
+	set := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 
 	o.patterns = fs.Args()
 	for _, p := range o.patterns {
@@ -70,13 +82,18 @@ Flags must come before the arguments.
 	if len(o.patterns) == 0 {
 		o.patterns = []string{"./..."}
 	}
-	if o.timeoutFactor <= 0 {
+	switch {
+	case o.timeoutFactor <= 0:
 		return o, usageError(stderr, errors.New("-timeout-factor must be positive"))
-	}
-	if o.workers < 1 {
+	case o.timeout < 0:
+		return o, usageError(stderr, errors.New("-timeout must not be negative"))
+	case set["timeout"] && set["timeout-factor"]:
+		return o, usageError(stderr, errors.New("use either -timeout or -timeout-factor, not both"))
+	case o.baselineTimeout <= 0:
+		return o, usageError(stderr, errors.New("-baseline-timeout must be positive"))
+	case o.workers < 1:
 		return o, usageError(stderr, errors.New("-workers must be at least 1"))
-	}
-	if o.threshold < 0 || o.threshold > 100 {
+	case o.threshold < 0 || o.threshold > 100:
 		return o, usageError(stderr, errors.New("-threshold must be between 0 and 100"))
 	}
 	return o, nil
@@ -106,8 +123,11 @@ func (o options) config(stderr io.Writer) (pipeline.Config, error) {
 		Tags:          o.tags,
 		Mutators:      splitList(o.mutators),
 		TimeoutFactor: o.timeoutFactor,
+		Timeout:       o.timeout,
+		BaseTimeout:   o.baselineTimeout,
 		Workers:       o.workers,
 		Keep:          o.keep,
+		LogDir:        o.logOut,
 		Logf:          logf,
 	}
 	if o.verbose {
