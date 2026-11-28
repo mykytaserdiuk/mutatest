@@ -5,6 +5,7 @@ import (
 	"go/types"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -40,12 +41,14 @@ func TestGenerateSkipsUnparsableFiles(t *testing.T) {
 	}
 
 	tests := []struct {
-		name    string
-		profile string
-		warning string
+		name      string
+		profile   string
+		uncovered bool
+		warning   bool
 	}{
-		{"not executed", "mode: set\nexample.com/p/ok.go:3.25,5.2 1 1\n", "not executed by the selected tests"},
-		{"executed", "mode: set\nexample.com/p/ok.go:3.25,5.2 1 1\nexample.com/p/bad.go:3.15,5.2 1 1\n", "its code is not mutated"},
+		{"not executed", "mode: set\nexample.com/p/ok.go:3.25,5.2 1 1\n", false, false}, // never mutated anyway: no noise
+		{"not executed, -uncovered", "mode: set\nexample.com/p/ok.go:3.25,5.2 1 1\n", true, true},
+		{"executed", "mode: set\nexample.com/p/ok.go:3.25,5.2 1 1\nexample.com/p/bad.go:3.15,5.2 1 1\n", false, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -55,9 +58,10 @@ func TestGenerateSkipsUnparsableFiles(t *testing.T) {
 			}
 			var warnings []string
 			ms, err := Generate(res, Options{
-				Mutators: arith,
-				Coverage: cov,
-				Warnf:    func(format string, args ...any) { warnings = append(warnings, fmt.Sprintf(format, args...)) },
+				Mutators:  arith,
+				Coverage:  cov,
+				Uncovered: tt.uncovered,
+				Warnf:     func(format string, args ...any) { warnings = append(warnings, fmt.Sprintf(format, args...)) },
 			})
 			if err != nil {
 				t.Fatalf("Generate failed on an unparsable file: %v", err)
@@ -65,10 +69,69 @@ func TestGenerateSkipsUnparsableFiles(t *testing.T) {
 			if len(ms) != 1 || ms[0].RelFile != "ok.go" || ms[0].Before != "a + b" || !ms[0].Covered {
 				t.Errorf("mutants = %+v, want only a + b in ok.go", ms)
 			}
-			if !strings.Contains(strings.Join(warnings, "\n"), "bad.go") || !strings.Contains(strings.Join(warnings, "\n"), tt.warning) {
-				t.Errorf("warnings = %q, want one about bad.go containing %q", warnings, tt.warning)
+			if got := strings.Contains(strings.Join(warnings, "\n"), "bad.go"); got != tt.warning {
+				t.Errorf("warnings = %q, want a warning about bad.go: %v", warnings, tt.warning)
 			}
 		})
+	}
+}
+
+// Only code the selected tests execute is mutated; -uncovered restores the
+// NOT_COVERED mutants. Packages without executed code are not analysed.
+func TestGenerateOnlyExecutedCode(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, src string) string {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	used := &discover.Package{ImportPath: "example.com/m/used", Name: "used", Dir: filepath.Join(dir, "used"), GoFiles: []string{
+		write("used/a.go", "package used\n\nfunc Add(a, b int) int {\n\treturn a + b\n}\n\nfunc Sub(a, b int) int {\n\treturn a - b\n}\n"),
+		write("used/b.go", "package used\n\nfunc Mul(a, b int) int {\n\treturn a * b\n}\n"),
+	}}
+	// Never executed and not even parsable: must not be parsed by default.
+	idle := &discover.Package{ImportPath: "example.com/m/idle", Name: "idle", Dir: filepath.Join(dir, "idle"), GoFiles: []string{
+		write("idle/x.go", "package idle\n\nfunc X( {\n\treturn 1 + 2\n}\n"),
+	}}
+	res := &discover.Result{ModulePath: "example.com/m", ModuleDir: dir, Packages: map[string]*discover.Package{
+		used.ImportPath: used, idle.ImportPath: idle,
+	}}
+	cov, err := coverage.Parse(strings.NewReader("mode: set\nexample.com/m/used/a.go:3.25,5.2 1 1\nexample.com/m/used/a.go:7.25,9.2 1 0\nexample.com/m/used/b.go:3.25,5.2 1 0\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	arith, _ := mutator.Select([]string{"arith"})
+
+	for _, uncovered := range []bool{false, true} {
+		var warnings []string
+		ms, err := Generate(res, Options{
+			Mutators:  arith,
+			Coverage:  cov,
+			Uncovered: uncovered,
+			Warnf:     func(format string, args ...any) { warnings = append(warnings, fmt.Sprintf(format, args...)) },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, m := range ms {
+			got = append(got, fmt.Sprintf("%s %s %v", m.RelFile, m.Before, m.Covered))
+		}
+		want := []string{"used/a.go a + b true"}
+		if uncovered {
+			want = []string{"used/a.go a + b true", "used/a.go a - b false", "used/b.go a * b false"}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("uncovered=%v: mutants = %q, want %q", uncovered, got, want)
+		}
+		if parsed := strings.Contains(strings.Join(warnings, "\n"), "idle"); parsed != uncovered {
+			t.Errorf("uncovered=%v: warnings about the unexecuted package = %q", uncovered, warnings)
+		}
 	}
 }
 

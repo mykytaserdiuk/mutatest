@@ -77,9 +77,6 @@ notes for the implementer.
   (e.g. `continue` outside loops, string constants in const decls).
 
 ### 9. Housekeeping and robustness
-- Add a `.gitignore` with `bin/`; `bin/mutatest` is currently tracked in git
-  although CLAUDE.md says build output must not be committed (needs the
-  owner's OK, git rules apply).
 - Run mutatest on itself (`mutatest ./internal/...`) as an acceptance test
   and fix what it finds.
 - Timeouts under parallel load: the baseline is measured with one process;
@@ -146,6 +143,19 @@ Fixed after v0.3:
   need type information are skipped). Checked on the project: with the
   Go 1.26 build the run continues with warnings; built with Go 1.27.4 there
   are no warnings at all.
+
+- **Only code the selected tests execute is mutated.** Before, every file
+  of every main-module package linked into the test binary was parsed,
+  type-checked and turned into mutants; the ones in unexecuted code were
+  never run but listed as `NOT_COVERED` (on a real project: ~96 000 mutants
+  listed, 849 of them executed). Now packages and files without executed
+  coverage blocks are skipped before parsing, and only mutants inside
+  executed blocks are generated. `-uncovered` restores the old listing.
+  Better: faster start, a readable `-dry-run`, no warnings from code the
+  tests cannot reach. `testdata/inventory` gained `TestFull` so the
+  `//mutatest:ignore` case is still covered end-to-end.
+- `.gitignore`: build output (`bin/`), `log-out/`, Go test/profile
+  artifacts, editor/OS files, local Claude settings, `.env` files.
 
 ### v0.2 — more mutators, speed and CI support
 

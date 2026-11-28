@@ -17,12 +17,12 @@ $ mutatest testdata/calc/calc_test.go
 selected tests: TestAdd, TestBoth, TestEnabled, TestGreeting, TestIsAdult, TestMax, TestSumTo
 discovering packages…
 running baseline tests…
-testing 7 mutants (timeout 10s each)…
+testing 6 mutants (timeout 10s each)…
 SURVIVED  calc.go:12:7   relational  a > b  →  a >= b
 SURVIVED  calc.go:20:13  relational  age >= 18  →  age > 18
 SURVIVED  calc.go:25:11  logical     a && b  →  a || b
 
-Mutants: 7  killed: 3  survived: 3  timeout: 0  compile error: 0  not covered: 1  skipped: 0
+Mutants: 6  killed: 3  survived: 3  timeout: 0  compile error: 0  not covered: 0  skipped: 0
 Mutation score: 50.0 %
 ```
 
@@ -59,6 +59,7 @@ Flags must come **before** the arguments.
 | `-timeout-factor F` | `5` | automatic per-mutant timeout = F × test time of the affected packages (minimum 5s) |
 | `-timeout d` | | fixed per-mutant test timeout, e.g. `30s` (replaces `-timeout-factor`) |
 | `-baseline-timeout d` | `10m` | timeout for the baseline run |
+| `-uncovered` | | also list mutants in code the selected tests never execute (`NOT_COVERED`, never run) |
 | `-test-output` | | print test output (of a failing baseline) to the console; hidden by default |
 | `-log-out dir` | | write the output of every test run to `dir`, one file per test |
 | `-workers N` | half the CPUs | mutants tested in parallel |
@@ -158,7 +159,10 @@ Ignored mutants are reported as `SKIPPED`.
    type-checking.
 2. **Baseline** — the selected tests run once with coverage. They must pass.
    The coverage profile tells which code these tests actually execute.
-3. **Generate** — every executed location gets mutants (one change each).
+3. **Generate** — only code the selected tests actually execute gets
+   mutants (one change each). Packages and files they never execute are
+   not even analysed, so code that can never run in these tests is never
+   touched.
    `go/types` makes sure a mutant still compiles, e.g. `+` on strings is left
    alone.
 4. **Run** — for each mutant, a mutated copy of the file and an
@@ -215,7 +219,7 @@ Not implemented yet; see the roadmap in [IDEA.md](IDEA.md).
 | `TIMEOUT` | tests did not finish (e.g. infinite loop) | detected |
 | `SURVIVED` | all tests passed — **gap in the tests** | not detected |
 | `COMPILE_ERROR` | the mutant did not build | ignored |
-| `NOT_COVERED` | the selected tests never execute this code | ignored |
+| `NOT_COVERED` | the selected tests never execute this code (only with `-uncovered`) | ignored |
 | `SKIPPED` | marked with `//mutatest:ignore`, or no test package links this code | ignored |
 
 **Mutation score** = (killed + timeout) / (killed + timeout + survived) × 100 %.
@@ -227,13 +231,14 @@ Why these choices:
   test run would expose.
 - `COMPILE_ERROR` is ignored because a mutant that does not build says
   nothing about your tests.
-- `NOT_COVERED` is ignored because those mutants are never run; they are
-  reported separately so untested code stays visible.
+- `NOT_COVERED` is ignored because those mutants are never run. By default
+  they are not even generated; `-uncovered` lists them to show what the
+  selected tests never execute.
 - `SKIPPED` is ignored because you excluded it on purpose (e.g. an
   equivalent mutant).
 
-Worked example from `testdata/inventory`: 23 mutants, 13 killed, 0 timeout,
-6 survived, 2 not covered, 2 skipped → 13 / (13 + 0 + 6) = **68.4 %**.
+Worked example from `testdata/inventory`: 21 mutants, 13 killed, 0 timeout,
+6 survived, 2 skipped → 13 / (13 + 0 + 6) = **68.4 %**.
 
 ### Mutation score and `-threshold`
 
@@ -241,8 +246,7 @@ The mutation score is the share of tested mutants that your tests detected.
 100 % means every change mutatest made broke at least one test; 60 % means
 four in ten changes went unnoticed. `COMPILE_ERROR`, `NOT_COVERED` and
 `SKIPPED` mutants are left out, so the score only judges code your selected
-tests actually run — check the `not covered` count to see what they miss
-entirely.
+tests actually run — run with `-uncovered` to see what they miss entirely.
 
 Use `-threshold` to turn the score into a pass/fail check, e.g. in CI:
 
@@ -261,6 +265,8 @@ In the JSON report the score is `summary.score` (`null` when `n/a`).
   compiler through `-overlay`;
 - dependencies, the standard library, `vendor/` and `replace`d modules;
 - in a `go.work` workspace, modules other than the one you point at;
+- code the selected tests never execute (unless `-uncovered` lists it, and
+  even then it is never run);
 - `_test.go` files, generated files (`// Code generated … DO NOT EDIT.`),
   cgo packages and lines or files marked with `//mutatest:ignore`.
 

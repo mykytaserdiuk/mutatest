@@ -30,3 +30,12 @@ func TestDiscount(t *testing.T) {
 		t.Fatalf("Discount(20) = %d, want 5", got)
 	}
 }
+
+// TestFull executes Full so that its //mutatest:ignore directive is
+// exercised: only executed code gets mutants, ignored ones show as SKIPPED.
+func TestFull(t *testing.T) {
+	var s Stock
+	if s.Full() {
+		t.Fatal("empty stock is full")
+	}
+}

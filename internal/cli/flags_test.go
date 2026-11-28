@@ -55,7 +55,7 @@ func TestParseFlagsV03(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o.timeout != 30*time.Second || o.baselineTimeout != 2*time.Minute || !o.testOutput || o.logOut != "logs" {
+	if o.timeout != 30*time.Second || o.baselineTimeout != 2*time.Minute || !o.testOutput || o.logOut != "logs" || o.uncovered {
 		t.Errorf("parseFlags = %+v", o)
 	}
 	cfg, err := o.config(io.Discard)
@@ -77,6 +77,16 @@ func TestParseFlagsV03(t *testing.T) {
 		if _, err := parseFlags(bad, io.Discard); err == nil {
 			t.Errorf("%v accepted", bad)
 		}
+	}
+}
+
+func TestUncoveredFlag(t *testing.T) {
+	o, err := parseFlags([]string{"-uncovered"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := o.config(io.Discard); err != nil || !cfg.Uncovered {
+		t.Errorf("-uncovered: Config.Uncovered = %v, err %v", cfg.Uncovered, err)
 	}
 }
 

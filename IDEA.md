@@ -92,7 +92,9 @@ Combine two sources:
 2. **Coverprofile** (`-coverpkg` on the own module) returns the blocks that
    were **actually executed** (`count > 0`). Mutating only there saves a lot of
    time: mutants in unexecuted code are guaranteed to survive and are just
-   noise (optionally counted as `NOT_COVERED`, but never run).
+   noise. By default they are not generated at all; packages and files
+   without executed code are not even parsed (`-uncovered` lists them as
+   `NOT_COVERED`, never run).
 
 Excluded: `_test.go`, generated files (`// Code generated … DO NOT EDIT.`),
 files outside the main module (dependencies, `vendor/`, stdlib), cgo files,
@@ -146,7 +148,7 @@ Rules:
 | `TIMEOUT` | test exceeded the timeout (e.g. infinite loop) | counts as killed |
 | `SURVIVED` | tests green → **test gap** | counts as survived |
 | `COMPILE_ERROR` | mutant does not build | ignored |
-| `NOT_COVERED` | code not executed by the selected tests | ignored (reported separately) |
+| `NOT_COVERED` | code not executed by the selected tests (only generated with `-uncovered`) | ignored (reported separately) |
 | `SKIPPED` | excluded via filter/ignore | ignored |
 
 Distinguishing test failures from compile errors: use `go test -json`
@@ -191,7 +193,7 @@ Output (sketch):
 SURVIVED  internal/calc/calc.go:42:9   relational  a < b  →  a <= b
 KILLED    internal/calc/calc.go:17:12  arith       x + y  →  x - y
 ...
-Mutants: 57  killed: 49  survived: 6  timeout: 1  compile: 1  not covered: 12
+Mutants: 57  killed: 49  survived: 6  timeout: 1  compile: 1  not covered: 0
 Mutation score: 89.3 %
 ```
 
@@ -356,6 +358,12 @@ type Result struct {
   `runtime.Version()`, a warning with the rebuild command is printed.
   Import panics of the gc export data reader (newer export data format)
   are recovered and reported as type-checking errors.
+- **Only executed code is mutated (after v0.3):** a mutant is generated
+  only where a coverage block of the baseline has `count > 0`. Packages and
+  files without executed code are skipped before parsing and type-checking
+  (faster, no warnings for code the tests cannot reach). `-uncovered`
+  restores the old behaviour (list them as `NOT_COVERED`, never run).
+  Ignored mutants in unexecuted code disappear too.
 - **Process groups (Unix):** `go test` runs with `Setpgid`; on timeout the
   whole group is killed. Other OSes only kill the `go` process.
 

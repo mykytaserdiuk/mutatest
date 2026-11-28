@@ -12,6 +12,7 @@ import (
 	"go/types"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -56,7 +57,23 @@ func (m Mutant) Apply(src []byte) ([]byte, error) {
 type Options struct {
 	Mutators []mutator.Mutator
 	Coverage *coverage.Profile // nil: every mutant counts as covered
-	Warnf    func(format string, args ...any)
+	// Uncovered also generates mutants in code the selected tests never
+	// execute (Covered == false). By default only executed code is mutated:
+	// packages and files without executed code are not even analysed.
+	Uncovered bool
+	Warnf     func(format string, args ...any)
+}
+
+// executed reports whether the selected tests execute any code of file
+// (a path of pkg). Without a coverage profile everything counts as executed.
+func (o Options) executed(pkg *discover.Package, file string) bool {
+	return o.Coverage == nil || o.Coverage.FileCovered(pkg.ImportPath+"/"+filepath.Base(file))
+}
+
+// skipFile reports whether file gets no mutants because no selected test
+// executes it.
+func (o Options) skipFile(pkg *discover.Package, file string) bool {
+	return !o.Uncovered && !o.executed(pkg, file)
 }
 
 func (o Options) warnf(format string, args ...any) {
@@ -110,6 +127,11 @@ func generatePackage(res *discover.Result, pkg *discover.Package, opts Options) 
 		opts.warnf("skipping %s: cgo packages are not supported", pkg.ImportPath)
 		return nil, nil
 	}
+	// A package whose code no selected test executes (e.g. one that is only
+	// linked into the test binary) is not parsed or type-checked at all.
+	if !slices.ContainsFunc(pkg.GoFiles, func(f string) bool { return !opts.skipFile(pkg, f) }) {
+		return nil, nil
+	}
 
 	fset := token.NewFileSet()
 	files := make([]*ast.File, 0, len(pkg.GoFiles))
@@ -127,10 +149,9 @@ func generatePackage(res *discover.Result, pkg *discover.Package, opts Options) 
 			// parse error means mutatest's own go/parser is older than the
 			// module's Go version. Such a file is never mutated; its partial
 			// AST still helps type-checking the rest of the package.
-			if opts.Coverage == nil || opts.Coverage.FileCovered(pkg.ImportPath+"/"+filepath.Base(path)) {
+			// Files the tests never execute would not be mutated anyway.
+			if !opts.skipFile(pkg, path) {
 				opts.warnf("cannot parse %s, its code is not mutated: %v", path, err)
-			} else {
-				opts.warnf("cannot parse %s (not executed by the selected tests, skipped): %v", path, err)
 			}
 			if f == nil {
 				continue
@@ -163,7 +184,7 @@ func generatePackage(res *discover.Result, pkg *discover.Package, opts Options) 
 
 	var out []Mutant
 	for i, f := range files {
-		if unparsed[f] || ast.IsGenerated(f) {
+		if unparsed[f] || opts.skipFile(pkg, paths[i]) || ast.IsGenerated(f) {
 			continue
 		}
 		ig := parseIgnores(fset, f, srcs[i])
@@ -187,6 +208,9 @@ func generatePackage(res *discover.Result, pkg *discover.Package, opts Options) 
 		mc := &mutator.Context{Fset: fset, Src: srcs[i], Info: info, Pkg: tpkg}
 		mutator.Walk(f, mc, opts.Mutators, func(mu mutator.Mutator, mt mutator.Mutation) {
 			m := fc.newMutant(mu.ID(), mt)
+			if !m.Covered && !opts.Uncovered {
+				return
+			}
 			m.Ignored = ig.match(m.Line, m.Mutator)
 			out = append(out, m)
 		})

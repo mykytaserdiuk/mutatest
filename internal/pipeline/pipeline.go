@@ -48,6 +48,7 @@ type Config struct {
 	Workers       int           // mutants tested in parallel (<= 0: DefaultWorkers)
 	Keep          bool          // keep temporary files
 	LogDir        string        // if set, write every test log there (see package testlog)
+	Uncovered     bool          // also generate mutants in code the tests never execute (NOT_COVERED)
 
 	Logf func(format string, args ...any) // progress messages; may be nil
 	// OnResult is called after each mutant, in completion order, never
@@ -226,9 +227,10 @@ func open(ctx context.Context, cfg Config) (_ *session, err error) {
 	s.timeouts = newTimeoutPolicy(cfg, s.base)
 
 	s.mutants, err = mutant.Generate(res, mutant.Options{
-		Mutators: mutators,
-		Coverage: s.base.Profile,
-		Warnf:    func(format string, args ...any) { cfg.logf("warning: "+format, args...) },
+		Mutators:  mutators,
+		Coverage:  s.base.Profile,
+		Uncovered: cfg.Uncovered,
+		Warnf:     func(format string, args ...any) { cfg.logf("warning: "+format, args...) },
 	})
 	if err != nil {
 		return nil, err

@@ -160,7 +160,7 @@ func TestRun(t *testing.T) {
 		"logical a && b":       runner.Survived, // only Both(true, true) is tested
 		"relational i <= n":    runner.Killed,
 		"const-bool true":      runner.Killed,
-		"equality x == 0":      runner.NotCovered,
+		// "equality x == 0" is in code no test executes: not generated
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("outcomes:\n got  %v\n want %v", got, want)
@@ -207,15 +207,13 @@ func TestRunV02(t *testing.T) {
 		"return-zero return s.items, nil → return 0, nil":            runner.Killed,
 		"negate-cond err != nil → !(err != nil)":                     runner.Killed,
 		"if-err err != nil → false && (err != nil)":                  runner.Survived, // error path untested
-		"return-zero return nil, err → return nil, nil":              runner.NotCovered,
-		"return-zero return s.items >= Limit → return false":         runner.Skipped, // //mutatest:ignore
+		"return-zero return s.items >= Limit → return false":         runner.Skipped,  // //mutatest:ignore
 		"negate-cond qty > 10 → !(qty > 10)":                         runner.Killed,
 		"const-num qty > 10 → qty > 0":                               runner.Survived, // boundary untested
 		"const-num qty > 10 → qty > 11":                              runner.Survived,
 		"const-num return 5 → return 0":                              runner.Killed,
 		"const-num return 5 → return 6":                              runner.Killed,
 		"return-zero return 5 → return 0":                            runner.Killed,
-		"const-num return 0 → return 1":                              runner.NotCovered,
 	}
 	if !maps.Equal(got, want) {
 		for k, v := range got {
@@ -251,6 +249,17 @@ func TestList(t *testing.T) {
 	}
 	if m := mutants[0]; m.Before != "a && b" || m.After != "a || b" || !m.Covered {
 		t.Errorf("mutant = %+v", m)
+	}
+
+	// IsZero (x == 0) is never executed by the calc tests.
+	for _, uncovered := range []bool{false, true} {
+		ms, err := List(context.Background(), Config{Dir: calcDir(t), Mutators: []string{"equality"}, Uncovered: uncovered})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := map[bool]int{false: 0, true: 1}[uncovered]; len(ms) != want || (want == 1 && ms[0].Covered) {
+			t.Errorf("Uncovered=%v: mutants = %+v, want %d not covered", uncovered, ms, want)
+		}
 	}
 }
 
