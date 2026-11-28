@@ -59,3 +59,60 @@ p/x.go:3:2: undefined: y
 		})
 	}
 }
+
+func TestPassed(t *testing.T) {
+	tests := []struct {
+		name string
+		out  string
+		want Status
+	}{
+		{
+			name: "passing test",
+			out: `{"Action":"start","Package":"p"}
+{"Action":"run","Package":"p","Test":"TestX"}
+{"Action":"pass","Package":"p","Test":"TestX"}
+{"Action":"pass","Package":"p"}`,
+			want: Survived,
+		},
+		{
+			name: "one package ran a test, another has no test files",
+			out: `{"Action":"start","Package":"p/sub"}
+{"Action":"output","Package":"p/sub","Output":"?   \tp/sub\t[no test files]\n"}
+{"Action":"skip","Package":"p/sub"}
+{"Action":"run","Package":"p","Test":"ExampleF"}
+{"Action":"pass","Package":"p","Test":"ExampleF"}
+{"Action":"pass","Package":"p"}`,
+			want: Survived,
+		},
+		{
+			name: "-run matches nothing",
+			out: `{"Action":"start","Package":"p"}
+{"Action":"output","Package":"p","Output":"testing: warning: no tests to run\n"}
+{"Action":"output","Package":"p","Output":"ok  \tp\t0.1s [no tests to run]\n"}
+{"Action":"pass","Package":"p"}`,
+			want: NoTests,
+		},
+		{
+			name: "no test files",
+			out: `{"Action":"start","Package":"p"}
+{"Action":"output","Package":"p","Output":"?   \tp\t[no test files]\n"}
+{"Action":"skip","Package":"p"}`,
+			want: NoTests,
+		},
+		{
+			name: "no output at all",
+			out:  ``,
+			want: NoTests,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := passed(gotest.Parse([]byte(tt.out))); got != tt.want {
+				t.Errorf("passed = %v, want %v", got, tt.want)
+			}
+		})
+	}
+	if got := NoTests.String(); got != "NO_TESTS" {
+		t.Errorf("NoTests.String() = %q", got)
+	}
+}

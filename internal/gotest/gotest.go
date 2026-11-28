@@ -75,6 +75,19 @@ func PackageTimes(evs []Event) map[string]time.Duration {
 	return out
 }
 
+// TestsRan reports whether at least one test, example or benchmark of a
+// test binary was started (a "run" event with a test name). A passing go
+// test without one (-run matches nothing, no test files, TestMain without
+// m.Run) proves nothing about the code under test.
+func TestsRan(evs []Event) bool {
+	for _, ev := range evs {
+		if ev.Action == "run" && ev.Test != "" {
+			return true
+		}
+	}
+	return false
+}
+
 const timeoutPanic = "panic: test timed out after"
 
 // TimedOut reports whether a test binary hit its -timeout, and the tests

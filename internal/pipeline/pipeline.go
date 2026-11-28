@@ -17,6 +17,7 @@ import (
 
 	"mutatest/internal/coverage"
 	"mutatest/internal/discover"
+	"mutatest/internal/gotest"
 	"mutatest/internal/mutant"
 	"mutatest/internal/mutator"
 	"mutatest/internal/overlay"
@@ -224,6 +225,11 @@ func open(ctx context.Context, cfg Config) (_ *session, err error) {
 		if err := testlog.Write(filepath.Join(logDir, "baseline"), s.base.Events); err != nil {
 			return nil, err
 		}
+	}
+	if !gotest.TestsRan(s.base.Events) {
+		// go test passes without running a test; code executed only by
+		// init() still shows up as covered, so its mutants end as NO_TESTS.
+		cfg.logf("warning: the baseline ran no test (check -run/-skip and the test files); mutants will be NO_TESTS")
 	}
 	s.timeouts = newTimeoutPolicy(cfg, s.base)
 

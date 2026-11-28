@@ -22,7 +22,7 @@ SURVIVED  calc.go:12:7   relational  a > b  →  a >= b
 SURVIVED  calc.go:20:13  relational  age >= 18  →  age > 18
 SURVIVED  calc.go:25:11  logical     a && b  →  a || b
 
-Mutants: 6  killed: 3  survived: 3  timeout: 0  compile error: 0  not covered: 0  skipped: 0
+Mutants: 6  killed: 3  survived: 3  timeout: 0  compile error: 0  not covered: 0  skipped: 0  no tests: 0
 Mutation score: 50.0 %
 ```
 
@@ -231,6 +231,7 @@ Not implemented yet; see [TODO.md](TODO.md) (v0.4, item 8) and the roadmap in
 | `COMPILE_ERROR` | the mutant did not build | ignored |
 | `NOT_COVERED` | the selected tests never execute this code (only with `-uncovered`) | ignored |
 | `SKIPPED` | marked with `//mutatest:ignore`, or no test package links this code | ignored |
+| `NO_TESTS` | `go test` passed, but not a single test ran (e.g. `-run` matches nothing; the code only ran from `init()`) | ignored |
 
 **Mutation score** = (killed + timeout) / (killed + timeout + survived) × 100 %.
 
@@ -246,6 +247,12 @@ Why these choices:
   selected tests never execute.
 - `SKIPPED` is ignored because you excluded it on purpose (e.g. an
   equivalent mutant).
+- `NO_TESTS` is ignored because no test ran against the mutant, so it says
+  nothing about your tests; counting it as `SURVIVED` would report gaps
+  for tests that never ran. It typically means `-run`/`-skip` select no
+  test while the code still runs from `init()` (and therefore looks
+  covered). `NO_TESTS` mutants are always listed, and mutatest warns when
+  the baseline itself ran no test.
 
 Worked example from `testdata/inventory`: 18 mutants, 10 killed, 0 timeout,
 6 survived, 2 skipped → 10 / (10 + 0 + 6) = **62.5 %**.
@@ -254,9 +261,10 @@ Worked example from `testdata/inventory`: 18 mutants, 10 killed, 0 timeout,
 
 The mutation score is the share of tested mutants that your tests detected.
 100 % means every change mutatest made broke at least one test; 60 % means
-four in ten changes went unnoticed. `COMPILE_ERROR`, `NOT_COVERED` and
-`SKIPPED` mutants are left out, so the score only judges code your selected
-tests actually run — run with `-uncovered` to see what they miss entirely.
+four in ten changes went unnoticed. `COMPILE_ERROR`, `NOT_COVERED`,
+`SKIPPED` and `NO_TESTS` mutants are left out, so the score only judges
+code your selected tests actually run — run with `-uncovered` to see what
+they miss entirely.
 
 Use `-threshold` to turn the score into a pass/fail check, e.g. in CI:
 
@@ -267,7 +275,9 @@ mutatest -threshold 75 ./...
 If the score is below 75 %, mutatest prints the score and the threshold to
 stderr and exits with code `3` (other failures use `1`). If no mutant was
 tested at all, the score is `n/a` and the threshold does not fail the run.
-In the JSON report the score is `summary.score` (`null` when `n/a`).
+In the JSON report the score is `summary.score` (`null` when `n/a`); the
+counts per status are `summary.killed`, …, `summary.skipped` and
+`summary.no_tests`.
 
 ## What is never mutated
 

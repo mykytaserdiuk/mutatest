@@ -53,3 +53,26 @@ func TestTimedOut(t *testing.T) {
 		t.Error("passing run reported as timed out")
 	}
 }
+
+func TestTestsRan(t *testing.T) {
+	tests := []struct {
+		name string
+		out  string
+		want bool
+	}{
+		{"test run", run, true},
+		{"no tests to run", `{"Action":"start","Package":"p"}
+{"Action":"output","Package":"p","Output":"testing: warning: no tests to run\n"}
+{"Action":"pass","Package":"p"}`, false},
+		{"package-level run event only", `{"Action":"run","Package":"p"}`, false},
+		{"plain output naming a test", "=== RUN   TestX\n", false},
+		{"empty", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := TestsRan(Parse([]byte(tt.out))); got != tt.want {
+				t.Errorf("TestsRan = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

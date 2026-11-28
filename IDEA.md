@@ -169,6 +169,7 @@ Rules:
 | `COMPILE_ERROR` | mutant does not build | ignored |
 | `NOT_COVERED` | code not executed by the selected tests (only generated with `-uncovered`) | ignored (reported separately) |
 | `SKIPPED` | marked with `//mutatest:ignore`, or no test package links the code | ignored |
+| `NO_TESTS` | `go test` exited 0 but no test started (no `run` event with a test name) | ignored (always listed) |
 
 Distinguishing test failures from compile errors: use `go test -json`
 (build errors show up as `[build failed]` / `setup failed` or as
@@ -225,7 +226,7 @@ listed, with `-v` all of them):
 SURVIVED  internal/calc/calc.go:42:9   relational  a < b  →  a <= b
 SURVIVED  internal/calc/calc.go:51:7   logical     a && b  →  a || b
 
-Mutants: 57  killed: 49  survived: 2  timeout: 1  compile error: 1  not covered: 0  skipped: 4
+Mutants: 57  killed: 49  survived: 2  timeout: 1  compile error: 1  not covered: 0  skipped: 4  no tests: 0
 Mutation score: 96.2 %
 ```
 
@@ -432,6 +433,20 @@ type Entry struct {
   (faster, no warnings for code the tests cannot reach). `-uncovered`
   restores the old behaviour (list them as `NOT_COVERED`, never run).
   Ignored mutants in unexecuted code disappear too.
+- **`NO_TESTS` instead of `SURVIVED` (after v0.3, B5):** exit code 0 alone
+  does not prove that a test saw the mutant: with a `-run`/`-skip` that
+  selects nothing, `go test` passes ("no tests to run"), yet code run from
+  `init()` is covered in the baseline, so its mutants are run. A passing
+  mutant run without any `run` event that names a test
+  (`gotest.TestsRan`) gets the dedicated status `NO_TESTS`, not `ERROR` or
+  `SKIPPED`: it is neither a mutatest failure nor a deliberate exclusion
+  but a hint at the test selection. Like `NOT_COVERED` it is left out of
+  the score (it says nothing about the tests) and, like `SURVIVED`, it is
+  listed without `-v` so it is not missed. The baseline is not made to
+  fail when it runs no test (that would turn a so far valid run of a
+  package without tests into an error); it prints a warning instead. The
+  check is per mutant run over all affected packages: one test in any of
+  them is enough for `SURVIVED`.
 - **Process groups (Unix):** `go test` runs with `Setpgid`; on timeout the
   whole group is killed. Other OSes only kill the `go` process.
 
