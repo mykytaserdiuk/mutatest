@@ -1,0 +1,93 @@
+// Package overlay prepares the files read by `go test -overlay`. Original
+// sources are never written; mutated copies live in a temporary workspace.
+package overlay
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// Workspace is a temporary directory holding one subdirectory per mutant.
+type Workspace struct {
+	dir  string
+	keep bool
+}
+
+// NewWorkspace creates a temporary workspace. With keep set, Remove and
+// Close leave the files in place for debugging.
+func NewWorkspace(keep bool) (*Workspace, error) {
+	dir, err := os.MkdirTemp("", "mutatest-")
+	if err != nil {
+		return nil, fmt.Errorf("overlay: %w", err)
+	}
+	dir, err = filepath.Abs(dir)
+	if err != nil {
+		return nil, fmt.Errorf("overlay: %w", err)
+	}
+	return &Workspace{dir: dir, keep: keep}, nil
+}
+
+// Dir returns the absolute path of the workspace.
+func (w *Workspace) Dir() string { return w.dir }
+
+type overlayFile struct {
+	Replace map[string]string
+}
+
+// Prepare writes content as the replacement for the absolute path original
+// and returns the path of the overlay JSON file describing it.
+func (w *Workspace) Prepare(id, original string, content []byte) (string, error) {
+	if !filepath.IsAbs(original) {
+		return "", fmt.Errorf("overlay: path %q is not absolute", original)
+	}
+	dir, err := w.mutantDir(id)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("overlay: %w", err)
+	}
+	replacement := filepath.Join(dir, filepath.Base(original))
+	if err := os.WriteFile(replacement, content, 0o644); err != nil {
+		return "", fmt.Errorf("overlay: %w", err)
+	}
+	data, err := json.Marshal(overlayFile{Replace: map[string]string{original: replacement}})
+	if err != nil {
+		return "", fmt.Errorf("overlay: %w", err)
+	}
+	path := filepath.Join(dir, "overlay.json")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		return "", fmt.Errorf("overlay: %w", err)
+	}
+	return path, nil
+}
+
+// Remove deletes the files of one mutant (unless the workspace keeps files).
+func (w *Workspace) Remove(id string) error {
+	if w.keep {
+		return nil
+	}
+	dir, err := w.mutantDir(id)
+	if err != nil {
+		return err
+	}
+	return os.RemoveAll(dir)
+}
+
+// Close deletes the workspace (unless it keeps files).
+func (w *Workspace) Close() error {
+	if w.keep {
+		return nil
+	}
+	return os.RemoveAll(w.dir)
+}
+
+func (w *Workspace) mutantDir(id string) (string, error) {
+	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, `/\`) {
+		return "", fmt.Errorf("overlay: invalid mutant id %q", id)
+	}
+	return filepath.Join(w.dir, id), nil
+}

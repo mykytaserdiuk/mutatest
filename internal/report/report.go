@@ -1,0 +1,105 @@
+// Package report summarizes mutant outcomes.
+package report
+
+import (
+	"fmt"
+	"io"
+	"text/tabwriter"
+	"time"
+
+	"mutatest/internal/mutant"
+	"mutatest/internal/runner"
+)
+
+// Entry is the outcome for one mutant.
+type Entry struct {
+	Mutant   mutant.Mutant
+	Status   runner.Status
+	Duration time.Duration
+}
+
+// Summary counts entries per status.
+type Summary struct {
+	Total, Killed, Survived, Timeout, CompileError, NotCovered, Skipped int
+}
+
+// Summarize counts the entries per status.
+func Summarize(entries []Entry) Summary {
+	s := Summary{Total: len(entries)}
+	for _, e := range entries {
+		switch e.Status {
+		case runner.Killed:
+			s.Killed++
+		case runner.Survived:
+			s.Survived++
+		case runner.Timeout:
+			s.Timeout++
+		case runner.CompileError:
+			s.CompileError++
+		case runner.NotCovered:
+			s.NotCovered++
+		case runner.Skipped:
+			s.Skipped++
+		}
+	}
+	return s
+}
+
+// Score returns the mutation score in percent: detected (killed or timed
+// out) mutants over all mutants that ran and built. ok is false if no
+// mutant counts towards the score.
+func (s Summary) Score() (score float64, ok bool) {
+	detected := s.Killed + s.Timeout
+	total := detected + s.Survived
+	if total == 0 {
+		return 0, false
+	}
+	return 100 * float64(detected) / float64(total), true
+}
+
+// WriteText writes a human-readable report. Surviving mutants are always
+// listed; all other mutants only when verbose is set.
+func WriteText(w io.Writer, entries []Entry, verbose bool) error {
+	tw := newTable(w)
+	for _, e := range entries {
+		if !verbose && e.Status != runner.Survived {
+			continue
+		}
+		m := e.Mutant
+		fmt.Fprintf(tw, "%s\t%s:%d:%d\t%s\t%s  →  %s\n",
+			e.Status, m.RelFile, m.Line, m.Col, m.Mutator, m.Before, m.After)
+	}
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+
+	s := Summarize(entries)
+	if _, err := fmt.Fprintf(w, "\nMutants: %d  killed: %d  survived: %d  timeout: %d  compile error: %d  not covered: %d  skipped: %d\n",
+		s.Total, s.Killed, s.Survived, s.Timeout, s.CompileError, s.NotCovered, s.Skipped); err != nil {
+		return err
+	}
+	if score, ok := s.Score(); ok {
+		_, err := fmt.Fprintf(w, "Mutation score: %.1f %%\n", score)
+		return err
+	}
+	_, err := fmt.Fprintln(w, "Mutation score: n/a (no mutant was tested)")
+	return err
+}
+
+// WriteMutants lists mutants without results (used by -dry-run).
+func WriteMutants(w io.Writer, mutants []mutant.Mutant) error {
+	tw := newTable(w)
+	for _, m := range mutants {
+		cov := "covered"
+		if !m.Covered {
+			cov = "not covered"
+		}
+		fmt.Fprintf(tw, "%s\t%s:%d:%d\t%s\t%s  →  %s\t(%s)\n",
+			m.ID, m.RelFile, m.Line, m.Col, m.Mutator, m.Before, m.After, cov)
+	}
+	return tw.Flush()
+}
+
+func newTable(w io.Writer) *tabwriter.Writer {
+	return tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+}

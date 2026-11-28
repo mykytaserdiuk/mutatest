@@ -1,0 +1,121 @@
+# CLAUDE.md — Guide for agents working on `mutatest`
+
+## What is this?
+
+`mutatest` is a mutation testing tool for Go. It mutates production code
+(operators, constants, …) and injects the mutated files via
+**`go test -overlay`** without modifying the source tree. Tests that stay
+green reveal gaps in the test suite.
+
+**Read [IDEA.md](IDEA.md) first.** It contains the concept, pipeline,
+mutators, status definitions, CLI draft, architecture and roadmap. IDEA.md is
+the source of truth for the design. If you change a design decision, update
+IDEA.md in the same step.
+
+## Current state
+
+- **MVP v0.1 implemented** (IDEA.md §9): discovery, baseline + coverage,
+  mutators `arith`, `relational`, `equality`, `logical`, `const-bool`,
+  sequential runner with `-overlay`, text report. All tests green, including
+  the end-to-end test on `testdata/calc`.
+- No git repository yet.
+- Next step: v0.2 (worker pool, JSON report, `-threshold`, more mutators,
+  `//mutatest:ignore`).
+- Local toolchain: Go 1.26 (darwin/arm64).
+
+Try it:
+
+```bash
+go run ./cmd/mutatest -v testdata/calc/calc_test.go
+```
+
+Positional arguments are resolved in `internal/cli/args.go`: directories and
+`*_test.go` files are mapped to their package, go commands run in the root of
+the module containing them (so other modules such as `testdata/calc` work
+from anywhere), and a test file restricts `-run` to the Test functions it
+declares (intersected with a user-given `-run`).
+
+Keep this section up to date as milestones are reached.
+
+## Non-negotiable rules (invariants)
+
+1. **Never modify original files.** Mutations go exclusively into temp files
+   and are injected via `-overlay`. There must be a test that verifies this
+   (hash before/after the run).
+2. **One mutant = exactly one change.**
+3. **Byte-level patches** using token offsets (`token.FileSet`); never re-print
+   the whole AST with `go/printer` (line numbers must stay stable).
+4. **Overlay paths are always absolute.**
+5. **The baseline must be green** before any mutants run.
+6. **Every `go test` run uses `-count=1`** and a timeout; on timeout, kill the
+   entire process group.
+7. **Deterministic output:** mutants sorted by (file, offset, mutator ID),
+   stable mutant IDs.
+8. **Always clean up temp directories** (also on SIGINT/SIGTERM), except with `-keep`.
+9. `_test.go`, generated files, cgo files and code outside the main module are
+   never mutated. **Dependencies are never touched**: only packages with
+   `Module.Main == true` from `go list` qualify (stdlib, module cache,
+   `vendor/` and `replace`d modules have `Main == false`). In a `go.work`
+   workspace only the module containing the working directory is mutated
+   (`discover.selectModule`).
+
+## Code conventions
+
+- Module path: `mutatest` (short on purpose, imports are `mutatest/internal/...`).
+  Consequence: `go install github.com/...@latest` does not work; build from
+  the checkout instead (`go build -o bin/mutatest ./cmd/mutatest`). `bin/` is
+  build output and must not be committed.
+- `cmd/mutatest/main.go` stays a one-liner calling `cli.Main`. Flags and
+  output live in `internal/cli`, the orchestration in `internal/pipeline`.
+- Each mutator family lives in `internal/mutator/` (`binary.go` holds the
+  operator swaps, `constbool.go` the boolean constants).
+- Layout per IDEA.md §7: `cmd/mutatest`, `internal/{discover,coverage,mutator,mutant,overlay,runner,report}`.
+- Prefer the standard library. Allowed: `golang.org/x/tools`
+  (e.g. `cover`, `go/packages`, `go/ast/astutil`). Any other dependency needs
+  a justification.
+- Run external commands (`go list`, `go test`) via `exec.CommandContext`,
+  never through a shell.
+- Wrap errors with context: `fmt.Errorf("discover: %w", err)`.
+- Code must be `gofmt`/`goimports` clean; `go vet ./...` must pass.
+- New mutator = its own file in `internal/mutator/`, its own stable ID,
+  table-driven tests (input snippet → expected mutations, including cases
+  where **no** mutation may be produced, e.g. `+` on strings).
+  Then add it to the table in IDEA.md §4.
+
+## Tests
+
+- Unit tests: table-driven, per package.
+- End-to-end (`internal/pipeline/pipeline_test.go`): example modules under
+  `testdata/` with deliberately weak tests whose surviving mutants are known.
+  Each example has its **own `go.mod`** on purpose: it plays the role of a
+  user's project. The go command ignores `testdata/` in `./...` patterns and
+  `-coverpkg`, so without its own module the example would neither be found
+  nor get coverage, and it would mix with mutatest's own packages.
+- `go test -short ./...` skips the slow end-to-end tests in `internal/pipeline`.
+- Commands:
+
+```bash
+go build ./...
+```
+
+```bash
+go vet ./...
+```
+
+```bash
+go test ./...
+```
+
+- Eventually the tool should be able to run on itself
+  (`mutatest ./internal/...`) — a good acceptance test.
+
+## How agents should work
+
+- Small, self-contained steps along the roadmap. After each step, build,
+  `go vet` and tests must be green.
+- Don't silently decide open design questions: record the decision and its
+  rationale briefly in IDEA.md (e.g. in a new "Decisions" section).
+- Known `-overlay` limitations (cgo, `//go:embed`, `go.mod`) are described in
+  IDEA.md §2. Don't try to work around them without documenting it.
+- Communicate with the user in German. Code, identifiers and code comments in
+  English.

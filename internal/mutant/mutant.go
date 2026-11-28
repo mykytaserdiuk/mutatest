@@ -1,0 +1,223 @@
+// Package mutant turns mutator proposals into concrete, deterministic mutants.
+package mutant
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"go/ast"
+	"go/importer"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"unicode/utf8"
+
+	"mutatest/internal/coverage"
+	"mutatest/internal/discover"
+	"mutatest/internal/mutator"
+)
+
+// Mutant is one change to one file.
+type Mutant struct {
+	ID          string // stable hash of file, range, mutator and replacement
+	File        string // absolute path
+	RelFile     string // slash-separated path relative to the module root
+	Pkg         string // import path
+	Mutator     string
+	Line, Col   int // 1-based position of the change
+	Offset, End int // byte range replaced in the original file
+	Original    string
+	Replacement string
+	Before      string // shortened context before the change, e.g. "a < b"
+	After       string // shortened context after the change, e.g. "a <= b"
+	Covered     bool   // executed by the selected tests
+}
+
+// Apply returns a copy of src with the mutation applied.
+func (m Mutant) Apply(src []byte) ([]byte, error) {
+	if m.Offset < 0 || m.Offset > m.End || m.End > len(src) {
+		return nil, fmt.Errorf("mutant %s: range [%d,%d) outside of %d-byte file", m.ID, m.Offset, m.End, len(src))
+	}
+	if got := string(src[m.Offset:m.End]); got != m.Original {
+		return nil, fmt.Errorf("mutant %s: expected %q at offset %d, found %q (file changed?)", m.ID, m.Original, m.Offset, got)
+	}
+	out := make([]byte, 0, len(src)-(m.End-m.Offset)+len(m.Replacement))
+	out = append(out, src[:m.Offset]...)
+	out = append(out, m.Replacement...)
+	return append(out, src[m.End:]...), nil
+}
+
+// Options configures Generate.
+type Options struct {
+	Mutators []mutator.Mutator
+	Coverage *coverage.Profile // nil: every mutant counts as covered
+	Warnf    func(format string, args ...any)
+}
+
+func (o Options) warnf(format string, args ...any) {
+	if o.Warnf != nil {
+		o.Warnf(format, args...)
+	}
+}
+
+// Generate creates all mutants for the main-module packages in res, sorted
+// by file, offset, mutator and replacement.
+func Generate(res *discover.Result, opts Options) ([]Mutant, error) {
+	var all []Mutant
+	for _, pkg := range res.SortedPackages() {
+		ms, err := generatePackage(res, pkg, opts)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, ms...)
+	}
+	sort.SliceStable(all, func(i, j int) bool {
+		a, b := all[i], all[j]
+		if a.RelFile != b.RelFile {
+			return a.RelFile < b.RelFile
+		}
+		if a.Offset != b.Offset {
+			return a.Offset < b.Offset
+		}
+		if a.Mutator != b.Mutator {
+			return a.Mutator < b.Mutator
+		}
+		return a.Replacement < b.Replacement
+	})
+	return all, nil
+}
+
+type fileCtx struct {
+	fset     *token.FileSet
+	src      []byte
+	path     string
+	rel      string
+	pkg      string
+	coverKey string
+	cov      *coverage.Profile
+}
+
+func generatePackage(res *discover.Result, pkg *discover.Package, opts Options) ([]Mutant, error) {
+	if len(pkg.GoFiles) == 0 {
+		return nil, nil
+	}
+	if len(pkg.CgoFiles) > 0 {
+		opts.warnf("skipping %s: cgo packages are not supported", pkg.ImportPath)
+		return nil, nil
+	}
+
+	fset := token.NewFileSet()
+	files := make([]*ast.File, 0, len(pkg.GoFiles))
+	srcs := make([][]byte, 0, len(pkg.GoFiles))
+	for _, path := range pkg.GoFiles {
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("mutant: %w", err)
+		}
+		f, err := parser.ParseFile(fset, path, src, parser.ParseComments|parser.SkipObjectResolution)
+		if err != nil {
+			return nil, fmt.Errorf("mutant: %w", err)
+		}
+		files = append(files, f)
+		srcs = append(srcs, src)
+	}
+
+	info := &types.Info{
+		Types: make(map[ast.Expr]types.TypeAndValue),
+		Uses:  make(map[*ast.Ident]types.Object),
+	}
+	var typeErr error
+	conf := types.Config{
+		Importer: importer.ForCompiler(fset, "gc", res.Lookup(pkg)),
+		Error: func(err error) {
+			if typeErr == nil {
+				typeErr = err
+			}
+		},
+	}
+	_, _ = conf.Check(pkg.ImportPath, fset, files, info) // errors are collected above
+	if typeErr != nil {
+		opts.warnf("type-checking %s: %v (mutations needing type information are skipped)", pkg.ImportPath, typeErr)
+	}
+
+	var out []Mutant
+	for i, f := range files {
+		if ast.IsGenerated(f) {
+			continue
+		}
+		path := pkg.GoFiles[i]
+		rel, err := filepath.Rel(res.ModuleDir, path)
+		if err != nil {
+			rel = path
+		}
+		fc := fileCtx{
+			fset:     fset,
+			src:      srcs[i],
+			path:     path,
+			rel:      filepath.ToSlash(rel),
+			pkg:      pkg.ImportPath,
+			coverKey: pkg.ImportPath + "/" + filepath.Base(path),
+			cov:      opts.Coverage,
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			if n == nil {
+				return false
+			}
+			for _, mu := range opts.Mutators {
+				for _, mt := range mu.Mutations(n, info) {
+					out = append(out, fc.newMutant(mu.ID(), mt))
+				}
+			}
+			return true
+		})
+	}
+	return out, nil
+}
+
+func (fc fileCtx) newMutant(mutatorID string, mt mutator.Mutation) Mutant {
+	start := fc.fset.Position(mt.Start)
+	end := fc.fset.Position(mt.End)
+	cs, ce := start.Offset, end.Offset
+	if mt.Context != nil {
+		cs = fc.fset.Position(mt.Context.Pos()).Offset
+		ce = fc.fset.Position(mt.Context.End()).Offset
+	}
+	src := fc.src
+	before := string(src[cs:ce])
+	after := string(src[cs:start.Offset]) + mt.Replacement + string(src[end.Offset:ce])
+
+	m := Mutant{
+		File:        fc.path,
+		RelFile:     fc.rel,
+		Pkg:         fc.pkg,
+		Mutator:     mutatorID,
+		Line:        start.Line,
+		Col:         start.Column,
+		Offset:      start.Offset,
+		End:         end.Offset,
+		Original:    string(src[start.Offset:end.Offset]),
+		Replacement: mt.Replacement,
+		Before:      Shorten(before),
+		After:       Shorten(after),
+		Covered:     fc.cov == nil || fc.cov.Covered(fc.coverKey, start.Line, start.Column),
+	}
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s\x00%d\x00%d\x00%s\x00%s", m.RelFile, m.Offset, m.End, m.Mutator, m.Replacement))
+	m.ID = hex.EncodeToString(sum[:6])
+	return m
+}
+
+const maxSnippet = 60
+
+// Shorten collapses whitespace and truncates s for single-line reports.
+func Shorten(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if utf8.RuneCountInString(s) <= maxSnippet {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:maxSnippet-1]) + "…"
+}

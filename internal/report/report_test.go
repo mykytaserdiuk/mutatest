@@ -1,0 +1,65 @@
+package report
+
+import (
+	"strings"
+	"testing"
+
+	"mutatest/internal/mutant"
+	"mutatest/internal/runner"
+)
+
+func entry(status runner.Status, before string) Entry {
+	return Entry{
+		Status: status,
+		Mutant: mutant.Mutant{RelFile: "calc.go", Line: 3, Col: 9, Mutator: "relational", Before: before, After: before + "="},
+	}
+}
+
+func TestSummaryAndScore(t *testing.T) {
+	entries := []Entry{
+		entry(runner.Killed, "a"),
+		entry(runner.Timeout, "b"),
+		entry(runner.Survived, "c"),
+		entry(runner.Survived, "d"),
+		entry(runner.CompileError, "e"),
+		entry(runner.NotCovered, "f"),
+		entry(runner.Skipped, "g"),
+	}
+	s := Summarize(entries)
+	want := Summary{Total: 7, Killed: 1, Survived: 2, Timeout: 1, CompileError: 1, NotCovered: 1, Skipped: 1}
+	if s != want {
+		t.Errorf("Summarize = %+v, want %+v", s, want)
+	}
+	if score, ok := s.Score(); !ok || score != 50 {
+		t.Errorf("Score = %v, %v; want 50, true", score, ok)
+	}
+	if _, ok := (Summary{NotCovered: 3}).Score(); ok {
+		t.Error("Score of nothing tested should not be ok")
+	}
+}
+
+func TestWriteText(t *testing.T) {
+	entries := []Entry{entry(runner.Killed, "x < y"), entry(runner.Survived, "a < b")}
+
+	var b strings.Builder
+	if err := WriteText(&b, entries, false); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	for _, want := range []string{"SURVIVED", "calc.go:3:9", "a < b  →  a < b=", "Mutation score: 50.0 %"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "KILLED") {
+		t.Errorf("non-verbose output lists killed mutants:\n%s", out)
+	}
+
+	b.Reset()
+	if err := WriteText(&b, entries, true); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "KILLED") {
+		t.Errorf("verbose output lacks killed mutants:\n%s", b.String())
+	}
+}
