@@ -1,7 +1,10 @@
 # mutatest — Mutation testing for Go built on `go test -overlay`
 
-> Status: idea / concept. No code yet. This document is the shared reference
-> for all agents and developers working on the project.
+> Status: implemented (v0.3, see [TODO.md](TODO.md) for what is done and
+> what is open). This document is the design reference for all agents and
+> developers working on the project; the current flags are in the README.
+> Sections 1–8 started as the concept; where the implementation differs,
+> §10 "Decisions" is authoritative.
 
 ## 1. Goal
 
@@ -76,7 +79,7 @@ Known limitations of `-overlay` (must be documented/handled):
         │             - write mutated file to $TMP/mutatest/<id>/file.go
         │             - write overlay.json
         │             - go test -overlay=overlay.json -run <re> -count=1 -failfast <affected pkgs>
-        │             - timeout = max(baseline × factor, minimum)
+        │             - timeout = -timeout, or factor × test time of the affected pkgs (min 5s)
         ▼
  (5) Evaluation     exit code / output → status
         ▼
@@ -116,7 +119,7 @@ Each mutator has a stable ID (for config/filters/report).
 | `relational` | `<`↔`<=`, `>`↔`>=` | boundary errors (off-by-one) |
 | `equality` | `==`↔`!=` | |
 | `logical` | `&&`↔`\|\|` | |
-| `negate-cond` | `if c` → `if !(c)` | |
+| `negate-cond` | `if c` → `if !(c)` | not for `==`/`!=` conditions (same as `equality`) |
 | `unary` | `!x`→`x`, `-x`→`x` | |
 | `incdec` | `i++`↔`i--` | |
 | `assign-op` | `+=`↔`-=`, `*=`↔`/=` | |
@@ -155,7 +158,10 @@ Distinguishing test failures from compile errors: use `go test -json`
 (build errors show up as `[build failed]` / `setup failed` or as
 `build-output`/`build-fail` events; test failures as `Action: fail` of a test).
 
-## 6. CLI draft
+## 6. CLI
+
+Implemented flags (source of truth: `internal/cli/flags.go`; flags must
+come before the arguments):
 
 ```
 mutatest [flags] [packages | directories | *_test.go files]
@@ -165,21 +171,29 @@ mutatest [flags] [packages | directories | *_test.go files]
   path/to/x_test.go   that package, running only the Test functions of this file
                       (combined with -run: only the matching ones)
 
+  -C dir              directory to resolve arguments against (default .)
   -run regex          like go test -run: which tests to run
   -skip regex         like go test -skip
   -tags list          build tags, passed through to go list/go test
-  -workers N          parallel mutants (default: GOMAXPROCS/2)
-  -timeout-factor F   timeout = baseline × F (default 5, minimum 10s)
   -mutators list      only these mutators (e.g. arith,relational)
-  -exclude-mutators   exclude these mutators
-  -files glob         only mutate matching files
-  -diff ref           only lines changed relative to a git ref (CI mode)
+  -workers N          parallel mutants (default: GOMAXPROCS/2)
+  -timeout-factor F   automatic per-mutant timeout = F × test time of the
+                      affected packages (default 5, minimum 5s)
+  -timeout d          fixed per-mutant test timeout (replaces -timeout-factor)
+  -baseline-timeout d timeout of the baseline run (default 10m)
+  -uncovered          also list mutants in unexecuted code (NOT_COVERED, never run)
+  -test-output        print a failing baseline's test output (hidden by default)
+  -log-out dir        write every test log to dir, one file per test
+  -json file          write a JSON report ("-": JSON to stdout)
+  -threshold P        exit code 3 if mutation score < P %
   -dry-run            only list mutants, run nothing
-  -json file          write a JSON report
   -keep               keep temporary mutant files (debugging)
-  -threshold P        non-zero exit code if mutation score < P %
   -v                  verbose output
 ```
+
+Planned, not implemented (see TODO.md): `-diff ref` (only lines changed
+relative to a git ref, CI mode), `-files glob` (only mutate matching
+files), `-exclude-mutators list`.
 
 Example:
 
@@ -350,6 +364,12 @@ type Result struct {
   test (`<Test>.log`) plus `_package.log`; mutant directories are named
   `<file>_<line>_<col>_<mutator>_<id>` and contain `_mutant.txt`. A log
   directory is reused only if it holds the `.mutatest-logs` marker.
+- **No duplicate mutants (after v0.3, B1):** per file, mutants whose
+  mutated file content is identical (SHA-256 of the result) are kept once:
+  the first in report order (file, offset, mutator, replacement) wins; the
+  kept one is ignored if any duplicate was ignored (same behaviour).
+  `negate-cond` skips `==`/`!=` conditions, because `!(a == b)` behaves like
+  `equality`'s `a != b` but is a different file.
 - **Unparsable files (after v0.3):** mutatest analyses source with the
   `go/parser`/`go/types` of its own build, which can be older than the
   module's Go version. A file it cannot parse is never mutated and never

@@ -183,7 +183,7 @@ Ignored mutants are reported as `SKIPPED`.
 | `logical` | `&&`↔`\|\|` | `a && b` → `a \|\| b` | — |
 | `const-bool` | `true`↔`false` | `return true` → `return false` | a local variable that shadows `true`/`false` |
 | `const-num` | `0`→`1`, `n`→`0`, `n`→`n+1` (floats: `x`→`0`) | `qty > 10` → `qty > 11` | `const` declarations, array lengths, `case` values, composite-literal keys, `/ 0` |
-| `negate-cond` | negate `if` / `for` conditions | `if a > 0` → `if !(a > 0)` | constant conditions (`for true`) |
+| `negate-cond` | negate `if` / `for` conditions | `if a > 0` → `if !(a > 0)` | constant conditions (`for true`), `==` / `!=` conditions (that is `equality`) |
 | `if-err` | disable `if err != nil { … }` | `err != nil` → `false && (err != nil)` | blocks with `else`, non-error types |
 | `incdec` | `++`↔`--` | `i++` → `i--` | — |
 | `assign-op` | `+=`↔`-=`, `*=`↔`/=` | `s += n` → `s -= n` | string `+=`, `x *= 0` |
@@ -196,6 +196,11 @@ Rules that keep every mutant compilable:
   result could overflow, divide by zero or break an array length;
 - code is disabled with `if false { … }` / `false && (…)` instead of being
   deleted, so variables and imports it uses stay referenced.
+
+Mutants that would produce the same file (e.g. `const-num` and
+`return-zero` both turning `return 5` into `return 0`) are kept only once,
+so one behaviour change never counts twice in the score. If one of them is
+ignored with `//mutatest:ignore`, the kept one is ignored too.
 
 A mutant that still fails to build is reported as `COMPILE_ERROR` and does
 not count towards the score.
@@ -237,8 +242,8 @@ Why these choices:
 - `SKIPPED` is ignored because you excluded it on purpose (e.g. an
   equivalent mutant).
 
-Worked example from `testdata/inventory`: 21 mutants, 13 killed, 0 timeout,
-6 survived, 2 skipped → 13 / (13 + 0 + 6) = **68.4 %**.
+Worked example from `testdata/inventory`: 18 mutants, 10 killed, 0 timeout,
+6 survived, 2 skipped → 10 / (10 + 0 + 6) = **62.5 %**.
 
 ### Mutation score and `-threshold`
 

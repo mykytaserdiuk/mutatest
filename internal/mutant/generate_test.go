@@ -148,3 +148,40 @@ func TestSafeImporterRecoversPanics(t *testing.T) {
 		t.Errorf("err = %v, want the panic as an error", err)
 	}
 }
+
+// Mutants that produce the same file are kept once (B1 in TODO.md).
+func TestGenerateRemovesDuplicates(t *testing.T) {
+	dir := t.TempDir()
+	src := "package p\n\nfunc Five() int {\n\treturn 5\n}\n\nfunc Yes() bool {\n\treturn true //mutatest:ignore return-zero\n}\n"
+	path := filepath.Join(dir, "p.go")
+	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pkg := &discover.Package{ImportPath: "example.com/p", Name: "p", Dir: dir, GoFiles: []string{path}}
+	res := &discover.Result{ModulePath: "example.com/p", ModuleDir: dir, Packages: map[string]*discover.Package{pkg.ImportPath: pkg}}
+	ms, err := Generate(res, Options{Mutators: mutator.All()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	seen := make(map[string]bool)
+	for _, m := range ms {
+		got = append(got, fmt.Sprintf("%s %s→%s ignored=%v", m.Mutator, m.Before, m.After, m.Ignored))
+		out, err := m.Apply([]byte(src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if seen[string(out)] {
+			t.Errorf("two mutants produce the same file; second: %s", m.ID)
+		}
+		seen[string(out)] = true
+	}
+	want := []string{
+		"const-num return 5→return 0 ignored=false", // return-zero produces the same file
+		"const-num return 5→return 6 ignored=false",
+		"const-bool true→false ignored=true", // same file as the ignored return-zero mutant
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("mutants:\n got  %q\n want %q", got, want)
+	}
+}

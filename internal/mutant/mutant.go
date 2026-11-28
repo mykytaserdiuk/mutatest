@@ -93,20 +93,54 @@ func Generate(res *discover.Result, opts Options) ([]Mutant, error) {
 		}
 		all = append(all, ms...)
 	}
-	sort.SliceStable(all, func(i, j int) bool {
-		a, b := all[i], all[j]
-		if a.RelFile != b.RelFile {
-			return a.RelFile < b.RelFile
-		}
-		if a.Offset != b.Offset {
-			return a.Offset < b.Offset
-		}
-		if a.Mutator != b.Mutator {
-			return a.Mutator < b.Mutator
-		}
-		return a.Replacement < b.Replacement
-	})
+	sort.SliceStable(all, func(i, j int) bool { return less(all[i], all[j]) })
 	return all, nil
+}
+
+// less orders mutants by file, offset, mutator and replacement.
+func less(a, b Mutant) bool {
+	if a.RelFile != b.RelFile {
+		return a.RelFile < b.RelFile
+	}
+	if a.Offset != b.Offset {
+		return a.Offset < b.Offset
+	}
+	if a.Mutator != b.Mutator {
+		return a.Mutator < b.Mutator
+	}
+	return a.Replacement < b.Replacement
+}
+
+// dedup keeps one mutant per distinct mutated file content. Different
+// mutators can produce the same file (const-num `return 5 → return 0` and
+// return-zero, const-bool and return-zero on `return true`); identical
+// files behave identically, so they must count only once in the score.
+type dedup struct {
+	src  []byte
+	seen map[[sha256.Size]byte]int // hash of the mutated file -> index in out
+}
+
+func (d *dedup) add(out []Mutant, m Mutant) []Mutant {
+	h := sha256.New()
+	h.Write(d.src[:m.Offset])
+	h.Write([]byte(m.Replacement))
+	h.Write(d.src[m.End:])
+	var key [sha256.Size]byte
+	h.Sum(key[:0])
+
+	i, ok := d.seen[key]
+	if !ok {
+		d.seen[key] = len(out)
+		return append(out, m)
+	}
+	// Keep the first in report order. The behaviour counts as ignored if
+	// any of the duplicates was ignored: it is the same behaviour.
+	ignored := out[i].Ignored || m.Ignored
+	if less(m, out[i]) {
+		out[i] = m
+	}
+	out[i].Ignored = ignored
+	return out
 }
 
 type fileCtx struct {
@@ -206,13 +240,14 @@ func generatePackage(res *discover.Result, pkg *discover.Package, opts Options) 
 			cov:      opts.Coverage,
 		}
 		mc := &mutator.Context{Fset: fset, Src: srcs[i], Info: info, Pkg: tpkg}
+		dd := &dedup{src: srcs[i], seen: make(map[[sha256.Size]byte]int)}
 		mutator.Walk(f, mc, opts.Mutators, func(mu mutator.Mutator, mt mutator.Mutation) {
 			m := fc.newMutant(mu.ID(), mt)
 			if !m.Covered && !opts.Uncovered {
 				return
 			}
 			m.Ignored = ig.match(m.Line, m.Mutator)
-			out = append(out, m)
+			out = dd.add(out, m)
 		})
 	}
 	return out, nil

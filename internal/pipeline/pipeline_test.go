@@ -196,16 +196,17 @@ func TestRunV02(t *testing.T) {
 	for _, e := range entries {
 		got[e.Mutant.Mutator+" "+e.Mutant.Before+" → "+e.Mutant.After] = e.Status
 	}
+	// Not generated (B1): negate-cond on == / != conditions (covered by
+	// equality) and return-zero `return 5 → return 0` (same file as
+	// const-num).
 	want := map[string]runner.Status{
 		"assign-op s.items += n → s.items -= n":                      runner.Killed,
 		`remove-call s.record("add") → if false { s.record("add") }`: runner.Survived, // the log is never checked
-		"negate-cond s.items == 0 → !(s.items == 0)":                 runner.Killed,
 		"const-num s.items == 0 → s.items == 1":                      runner.Killed,
 		"return-zero return 0, ErrEmpty → return 0, nil":             runner.Killed,
 		"const-num return 0, ErrEmpty → return 1, ErrEmpty":          runner.Survived, // value ignored on error
 		"incdec s.items-- → s.items++":                               runner.Killed,
 		"return-zero return s.items, nil → return 0, nil":            runner.Killed,
-		"negate-cond err != nil → !(err != nil)":                     runner.Killed,
 		"if-err err != nil → false && (err != nil)":                  runner.Survived, // error path untested
 		"return-zero return s.items >= Limit → return false":         runner.Skipped,  // //mutatest:ignore
 		"negate-cond qty > 10 → !(qty > 10)":                         runner.Killed,
@@ -213,7 +214,6 @@ func TestRunV02(t *testing.T) {
 		"const-num qty > 10 → qty > 11":                              runner.Survived,
 		"const-num return 5 → return 0":                              runner.Killed,
 		"const-num return 5 → return 6":                              runner.Killed,
-		"return-zero return 5 → return 0":                            runner.Killed,
 	}
 	if !maps.Equal(got, want) {
 		for k, v := range got {

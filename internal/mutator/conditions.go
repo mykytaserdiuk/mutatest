@@ -7,6 +7,8 @@ import (
 )
 
 // NegateCond negates the condition of if statements and for loops.
+// Conditions that are an == or != comparison are left to the equality
+// mutator: !(a == b) behaves exactly like a != b.
 type NegateCond struct{}
 
 func (NegateCond) ID() string { return "negate-cond" }
@@ -20,6 +22,9 @@ func (NegateCond) Mutations(n ast.Node, c *Context) []Mutation {
 		cond = s.Cond
 	}
 	if cond == nil || c.isConstant(cond) {
+		return nil
+	}
+	if be, ok := ast.Unparen(cond).(*ast.BinaryExpr); ok && (be.Op == token.EQL || be.Op == token.NEQ) {
 		return nil
 	}
 	return []Mutation{{

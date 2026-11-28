@@ -10,6 +10,208 @@ on `testdata/calc` and `testdata/inventory` and a real hanging mutant).
 
 ---
 
+## Bugs & Problems
+
+Found in an external review of the project (2026-11-28) and checked
+against the code. Ordered by impact on the honesty of the mutation score.
+Each entry: problem, evidence, consequence, fix idea. "Reported" means the
+claim comes from the review's self-test and has not been reproduced yet.
+
+**Lifecycle of an entry (mandatory, see also CLAUDE.md):**
+
+1. **Open** — no marker.
+2. **Fixed, not verified** — the agent that fixed it appends
+   `— FIXED (unverified)` to the heading and keeps the whole entry. It adds
+   two bullets: **Done:** what exactly was changed (files, tests, effect)
+   and **To verify:** what must be checked to be 100 % sure the problem is
+   gone (commands, cases, edge cases, things the fix may not cover). The
+   fix is also described under "Done".
+3. **Verified** — a **separate agent** (not the one that wrote the fix)
+   runs the checks from **To verify** independently. Only if it is 100 %
+   sure the problem is gone may it delete the entry. Otherwise it records
+   its findings in the entry and the entry stays.
+
+B-numbers are never reused, so references elsewhere stay valid.
+
+### B1. The same behaviour change is counted several times — FIXED (unverified)
+- **Problem:** different mutators produced mutants with identical
+  behaviour, and each one counted in the score: `negate-cond` `!(a == b)`
+  vs `equality` `a != b`; `const-num` and `return-zero` both
+  `return 5 → return 0`; `const-bool` and `return-zero` both
+  `return true → return false`.
+- **Done:** `internal/mutant/mutant.go` keeps one mutant per distinct
+  mutated file (SHA-256 of the result; first in report order wins; kept
+  one is ignored if any duplicate was ignored). `NegateCond`
+  (`internal/mutator/conditions.go`) skips `==`/`!=` conditions. Tests:
+  `TestGenerateRemovesDuplicates`, negate-cond cases in `mutator_test.go`,
+  updated expectations in `TestRunV02`. Self-test of the review: 420 → 372
+  mutants; `testdata/inventory` 68.4 % → 62.5 %.
+- **To verify:** run `mutatest -dry-run -json - ./internal/...` and
+  check that no two mutants produce the same file (apply each and hash);
+  add the same "no duplicates" assertion to an E2E test (missing today —
+  only a tiny unit file is checked); check `if (a == b)`, `if !(a == b)`
+  and `for a != b` produce no `negate-cond`. Known side effects are
+  tracked separately in B12 and B13.
+
+### B2. Equivalent mutants are reported (and locked in) as test gaps
+- **Problem:** some mutants cannot be detected by any test, but are
+  reported as `SURVIVED`.
+- **Evidence:** `Max`: `a > b → a >= b` (`testdata/calc/calc.go:12`) — for
+  `a == b` both branches return the same value. The E2E test expects it as
+  `SURVIVED` with a wrong comment "Max(a, a) is never tested"
+  (`internal/pipeline/pipeline_test.go:158`). `i := 1 → i := 0` in `SumTo`
+  only adds an extra 0. Reported: 11 of 65 survivors of the self-test come
+  from one line (`sc.Buffer(...)`, only a buffer size).
+- **Consequence:** noise among the survivors; users chase gaps that do not
+  exist; the test suite of mutatest documents a false claim.
+- **Fix idea:** mark the equivalent mutants in `testdata/` with
+  `//mutatest:ignore` and fix the comment; consider heuristics for obvious
+  cases (see v0.4 item 9) and fewer mutants on pure tuning constants
+  (buffer sizes, capacities).
+
+### B3. `KILLED` / `TIMEOUT` without evidence that a test detected the mutant
+- **Problem:** the classification treats every failure as detection.
+- **Evidence:** `runner.classify` (`internal/runner/runner.go:122`): a
+  non-zero exit without a failing test and without a build failure is
+  `Killed` ("panic in init, TestMain exit, …") — this also covers failures
+  of the go command itself, OOM kills or signals. When the hard kill limit
+  fires, the result is always `Timeout` (`runner.go:106`), even if only
+  the build was slow (e.g. under parallel load) and no test ever started.
+- **Consequence:** infrastructure problems raise the score.
+- **Fix idea:** a separate status (e.g. `ERROR`) that does not count in the
+  score for: hard kill before any test started (no `run` event), failures
+  without any test or build evidence. Keep `Killed` for panics inside tests
+  and failing `TestMain` only when there is evidence in the output. Add
+  tests for these paths (build timeout, failure without failing test).
+
+### B4. Flaky tests and shared resources produce false `KILLED`
+- **Problem:** the baseline runs once, sequentially and with coverage; the
+  mutants run in parallel, with `-vet=off` and without coverage — under
+  different conditions.
+- **Consequence:** tests that are flaky or share ports, files or databases
+  fail under the worker pool and count as killed mutants.
+- **Fix idea:** a control run before the mutants: the unmodified code run
+  exactly like a mutant (same flags, same parallelism), ideally twice. If
+  it fails or is unstable, stop or warn (and suggest `-workers 1`).
+
+### B5. `SURVIVED` is not checked either
+- **Problem:** exit code 0 means `SURVIVED`; mutatest does not check that
+  at least one test actually ran (e.g. `-run` matches nothing in an
+  affected package).
+- **Consequence:** mutants can "survive" tests that never ran.
+- **Fix idea:** count `run`/`pass` events per mutant; without any test run
+  the status is `ERROR` (or a dedicated `NO_TESTS`), not `SURVIVED`.
+
+### B6. The report hides how much code the tests never execute
+- **Problem:** since mutants are only generated in executed code (decided
+  after v0.3, see "Done"), unexecuted code no longer appears anywhere: calc
+  reports `not covered: 0` although `Unused` / `IsZero` exist.
+- **Evidence:** a score of 100 % is possible while the selected tests run
+  only a small part of the code. Package-level variable initializers never
+  get mutants, because they have no coverage blocks.
+- **Consequence:** the score is easy to misread as "the code is well
+  tested".
+- **Fix idea (keeps the decision not to mutate unexecuted code):** show the
+  denominator in text and JSON report — executed vs. total statements of
+  the mutated packages from the coverage profile (or the number of
+  mutation points in unexecuted code, counted but never generated/run) —
+  plus a breakdown per mutator (relates to v0.4 item 5). Document the
+  package-level-initializer gap in the README limitations.
+
+### B7. Kills are not traceable, reports not comparable
+- **Problem:** neither text nor JSON report says which test killed a
+  mutant or how many tests ran; the JSON has no metadata.
+- **Consequence:** a `KILLED` cannot be verified without `-log-out`;
+  reports from different runs (Go version, `-run`, flags, commit) cannot be
+  compared reliably (blocks v0.4 item 4, `-compare`).
+- **Fix idea:** record the first failing test and the number of tests run
+  per mutant; add `meta` to the JSON: Go version, mutatest version, flags,
+  `-run`/`-skip`, git commit (read-only), start time.
+
+### B8. `-dry-run` shows ignored mutants as "covered"
+- **Evidence:** `report.WriteMutants` (`internal/report/report.go:91`)
+  prints only `covered` / `not covered` and ignores `Mutant.Ignored`.
+- **Fix idea:** print `(ignored)` for mutants suppressed by
+  `//mutatest:ignore`.
+
+### B9. `return-zero` still produces mutants that do not compile
+- **Evidence (reproduced):** `mutatest -v -mutators return-zero
+  ./internal/mutator` → 58 mutants, 3 `COMPILE_ERROR`:
+  `constbool.go:26:9` and `statements.go:23:9` (`return []Mutation{…} →
+  return nil`), `mutator.go:109:16` (`return nil, fmt.Errorf(…) →
+  return nil, nil`). The text report without `-v` does not show which.
+- **Cause (from the code, `dropsLastUse` in
+  `internal/mutator/returnzero.go`):**
+  1. *Assignments count as uses.* It counts every identifier in
+     `types.Info.Uses`, which includes assignment targets. In
+     `statements.go:23` / `constbool.go:26` a local (`to` / `repl`) is only
+     re-assigned (`to = token.INC`) and read in the `return`; dropping the
+     return leaves only writes → "declared and not used".
+  2. *Imports are not considered.* At `mutator.go:109` `fmt.Errorf` is the
+     last use of `fmt` in the file; dropping it → "imported and not used".
+- **Consequence:** breaks the rule "mutators only propose mutations that
+  compile" and wastes runs.
+- **Fix idea:** count only reads (skip LHS of assignments and `x++`), and
+  also count uses of imported package names per file (`*types.PkgName`),
+  both per file (`Context.Stack[0]`). Add `mutator_test.go` cases:
+  last read after re-assignment, last use of an import, import used
+  elsewhere (must still mutate). Make `COMPILE_ERROR` mutants visible in
+  the text report without `-v`.
+
+### B10. Weak spots in mutatest's own tests
+- `runner.Run` and `coverage.RunBaseline` have no direct tests (reported
+  package coverage: runner 22 %, coverage 42 %); they are only exercised
+  through the E2E tests.
+- No tests for the error paths of B3–B5 (build timeout, failure without a
+  failing test, flakiness).
+- The example modules are tiny: missing are a module with several packages
+  (the "which packages test this code" logic), `TestMain`, subtests and
+  `t.Parallel`.
+
+### B11. Repository and documentation hygiene — FIXED (unverified)
+- **Problem:** IDEA.md was outdated: line 3 said "No code yet"; the CLI
+  draft in §6 listed flags that do not exist (`-files`, `-diff`,
+  `-exclude-mutators`) without marking them as planned, and lacked the
+  implemented ones (`-timeout`, `-log-out`, `-test-output`, `-uncovered`).
+- **Done:** IDEA.md header now says "implemented (v0.3)", points to
+  TODO.md/README and names §10 as authoritative where the concept differs;
+  §6 lists exactly the flags of `internal/cli/flags.go` (incl. `-C`,
+  `-baseline-timeout`) with current defaults; `-diff`, `-files`,
+  `-exclude-mutators` are listed as planned; the timeout line in the §3
+  pipeline diagram matches v0.3.
+- **To verify:** compare IDEA.md §6 flag by flag with
+  `go run ./cmd/mutatest -h` (names, defaults, meaning); read IDEA.md
+  §1–§9 for other statements that contradict the code (e.g. timeout
+  minimum, "optionally counted as NOT_COVERED", status table) and for
+  claims that something is planned although it exists or vice versa.
+
+### B12. Mutant IDs depend on the selected mutators (side effect of B1)
+- **Problem:** when duplicates are merged, the alphabetically first
+  mutator wins. `return 5 → return 0` is `const-num` with all mutators, but
+  `return-zero` with `-mutators return-zero` — a different mutant ID for
+  the same change.
+- **Consequence:** comparing reports by ID (v0.4 item 4 `-compare`, B7)
+  breaks when the mutator selection differs between runs.
+- **Fix idea:** derive the ID from the mutated file content (or file +
+  range + replacement, without the mutator), so equal changes get equal
+  IDs regardless of the selection; at least document the limitation in
+  IDEA.md §10 and the README.
+
+### B13. Other side effects and gaps of the B1 fix
+- `negate-cond` skips `==`/`!=` always — also when `equality` is not
+  selected or is ignored with `//mutatest:ignore equality`; then that
+  condition gets no mutant at all.
+- Ignoring crosses mutators: `//mutatest:ignore return-zero` also turns the
+  identical `const-bool` mutant into `SKIPPED`. Correct by behaviour, but
+  may surprise users; not explained in the README next to the directive.
+- Only byte-identical results are merged; behaviourally equal mutants that
+  look different (e.g. `!(a < b)` vs `a >= b`) still count twice.
+- **Fix idea:** make the negate-cond skip depend on `equality` being active
+  and not ignored on that line; document the ignore behaviour at
+  "Ignoring mutants"; consider normalising simple negations.
+
+---
+
 ## v0.4 — planned
 
 Ordered by expected value. Each item: what changes, why it is better,
@@ -154,6 +356,16 @@ Fixed after v0.3:
   Better: faster start, a readable `-dry-run`, no warnings from code the
   tests cannot reach. `testdata/inventory` gained `TestFull` so the
   `//mutatest:ignore` case is still covered end-to-end.
+- **Duplicate mutants (B1 of the review).** Different mutators produced
+  the same behaviour change and each counted in the score: `negate-cond`
+  `!(a == b)` vs `equality` `a != b`; `const-num` and `return-zero` both
+  `return 5 → return 0`; `const-bool` and `return-zero` both
+  `return true → return false`. Now mutants with an identical mutated file
+  are kept once per file (first in report order; ignored if any duplicate
+  was ignored), and `negate-cond` skips `==`/`!=` conditions. Better: one
+  behaviour counts once — `testdata/inventory` drops from 68.4 % to an
+  honest 62.5 % (3 duplicate kills removed). Tests: no two mutants produce
+  the same file; negate-cond cases that must not mutate.
 - `.gitignore`: build output (`bin/`), `log-out/`, Go test/profile
   artifacts, editor/OS files, local Claude settings, `.env` files.
 

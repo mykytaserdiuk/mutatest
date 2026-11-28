@@ -78,6 +78,9 @@ func TestMutators(t *testing.T) {
 		{"negate-cond if", NegateCond{}, `func f(a int) { if a > 0 {} }`, []string{"a > 0→!(a > 0)"}},
 		{"negate-cond for", NegateCond{}, `func f(n int) { for i := 0; i < n; i++ {} }`, []string{"i < n→!(i < n)"}},
 		{"negate-cond constant", NegateCond{}, `func f() { for true { break } }`, nil},
+		{"negate-cond leaves == to equality", NegateCond{}, `func f(a int) { if a == 0 {} }`, nil},
+		{"negate-cond leaves != to equality", NegateCond{}, `func f(err error) { if (err != nil) {} }`, nil},
+		{"negate-cond on a && b", NegateCond{}, `func f(a, b int) { if a == 0 && b != 1 {} }`, []string{"a == 0 && b != 1→!(a == 0 && b != 1)"}},
 
 		{"if-err", IfErr{}, `func f(g func() error) error { if err := g(); err != nil { return err }; return nil }`,
 			[]string{"err != nil→false && (err != nil)"}},

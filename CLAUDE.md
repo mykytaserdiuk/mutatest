@@ -130,9 +130,22 @@ go test ./...
 
 - Small, self-contained steps along the roadmap. After each step, build,
   `go vet` and tests must be green.
+- "Bugs & Problems" in TODO.md: an entry may be **deleted only when it is
+  100 % certain that the problem is gone**. Until then:
+  - the agent that fixes it marks it — heading suffix
+    `— FIXED (unverified)` — keeps the whole entry and adds **Done:** (what
+    exactly was changed: files, tests, effect) and **To verify:** (what must
+    be checked to be 100 % sure: commands, cases, edge cases, gaps the fix
+    may not cover);
+  - the 100 % check is done by a **separate agent**, never by the one that
+    wrote the fix. Only that agent may delete the entry, after running the
+    **To verify** checks itself; otherwise it adds its findings and the
+    entry stays;
+  - B-numbers are never reused. Details are in TODO.md.
 - Don't silently decide open design questions: record the decision and its
   rationale briefly in IDEA.md (e.g. in a new "Decisions" section).
 - Known `-overlay` limitations (cgo, `//go:embed`, `go.mod`) are described in
   IDEA.md §2. Don't try to work around them without documenting it.
-- Communicate with the user in German. Code, identifiers and code comments in
+- Communicate with the user in the language of the user's input (reply in
+  the language the user wrote in). Code, identifiers and code comments in
   English.
