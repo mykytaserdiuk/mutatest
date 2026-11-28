@@ -31,6 +31,14 @@ IDEA.md in the same step.
     delete remote branches);
   - when the rounds of a bug/item end — solved or not — it opens **one
     pull request** from the last round's branch into `master`;
+  - the PR description is the **status report of the loop** (no `pr.md`
+    file): solved / partly / not, and if not why; if yes how easy it was
+    (rounds, what each verifier found, interruptions, cost); every new bug
+    found (B-number + title); what changed; checks; open points. Headings
+    and order: "PR status report" in `.claude/skills/bugfix-loop/SKILL.md`.
+    If the PR already exists, the report is added as a PR comment;
+  - after the PR the loop **stops**: no further round, bug, item or loop
+    unless the owner explicitly asks for it in their message;
   - it must **never merge** a pull request, never push to or commit on
     `master`, never approve or close PRs. Merging is done only by the owner.
 - Outside these loops, local git is fine only when the owner asks for it

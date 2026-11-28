@@ -31,7 +31,7 @@ CLAUDE.md ("How agents should work") and TODO.md ("Lifecycle of an entry").
 `loop.sh` (next to this file) does the mechanical work with short outputs:
 `entry <Bxx>`, `gate`, `mt <new|head> <args>`, `snapshot`, `usage <jsonl>`,
 `branch <Bxx> <N>`, `commit <Bxx> <N> <verdict>`,
-`finish <Bxx> <N> <title> <body-file>`.
+`finish <Bxx> <N> <title>` (PR status report on stdin).
 
 ## Branches and the pull request (owner's rule, CLAUDE.md)
 
@@ -43,23 +43,70 @@ agents never run `git commit`, `git switch`, `git push` or `gh`.
 | start round 1 | `loop.sh branch B9 1` | clean tree; branch `loop-B9-round-1` from `master` |
 | start round N | `loop.sh branch B9 N` | branch `loop-B9-round-N` from `loop-B9-round-(N-1)` (fetched from origin if needed) — every round inherits the previous one |
 | end of each round | `loop.sh commit B9 N "<verdict>"` | only on `loop-B9-round-N`, never on `master`; new files only under `internal/`, `cmd/`, `testdata/**.go`/`go.mod` — anything else (e.g. a stray `*.cover`) stops the commit |
-| bug done (VERIFIED, PARTLY FIXED, or round limit reached) | `loop.sh finish B9 N "<title>" <run-dir>/pr.md` | pushes only `loop-B9-round-*` (never `--force`, never `master`), opens ONE PR `loop-B9-round-N → master`; adds the Claude Code line to the body |
+| bug done (VERIFIED, PARTLY FIXED, or round limit reached) | `<status report> \| loop.sh finish B9 N "<title>"` | pushes only `loop-B9-round-*` (never `--force`, never `master`), opens ONE PR `loop-B9-round-N → master`; adds the Claude Code line to the body |
 | merge | — | **never by the loop.** The owner reviews and merges. |
 
 - The fix of round N is `git diff` against `HEAD` = the previous round's
   commit (or `master` in round 1), so `loop.sh mt head` builds exactly the
   state before this round.
-- The PR is opened **even if the bug is not solved**: its body
-  (`<run-dir>/pr.md`, written by the orchestrator) states the final
-  verdict, what each round proved, what is left, the round reports' paths
-  and the measured cost. Title: `loop B9: <verdict> after N round(s)`.
+- The PR is opened **even if the bug is not solved**; its description is
+  the loop's status report (see "PR status report").
+  Title: `loop B9: <verdict> after N round(s)`.
 - `gh` is not installed on the owner's Mac: `finish` then pushes the
-  branches and prints the compare URL; the owner opens the PR there.
+  branches and prints a compare URL with title and status report
+  pre-filled; the owner opens the PR there.
   With `gh` installed and logged in it creates the PR itself (and reports
   an already open one instead of a duplicate).
 - Ask the owner to protect `master` on GitHub (require a pull request /
   review before merging), so the rule "the loop never merges" is also
   enforced technically.
+
+## After the loop ends (owner's rule)
+
+The loop ends when the bug is VERIFIED, accepted as PARTLY FIXED, or the
+round limit is reached. Then, in this order and nothing else:
+
+1. Own gate (`loop.sh gate`, `go test -count=1 ./...`) and `git status`.
+2. `loop.sh commit` of the last round.
+3. Write the **status report** (next section) — the result of the loop.
+4. Pipe it into `loop.sh finish <ID> <N> "<title>"`: one PR into `master`
+   whose **description is that result** (no `pr.md`). Without `gh` the
+   printed link pre-fills title and result; give the owner that link.
+5. Tell the owner the same result in the chat, with the PR link.
+6. **Stop.** Never start another round, another bug or another loop on
+   your own — only when the owner explicitly asks for it in that message.
+
+## PR status report (owner's rule: replaces pr.md)
+
+No `pr.md` file any more. When the rounds end, the orchestrator writes a
+**status report of the loop** and pipes it into `loop.sh finish <ID> <N>
+"<title>"` (stdin). It becomes the PR description; with `gh`, a later
+`finish` on an already open PR adds it as a PR comment. Without `gh` the
+printed compare link pre-fills title and report (long reports are printed
+for pasting). Title: `loop <ID>: <verdict> after N round(s)`.
+
+The report answers the owner's questions first, in this order and with
+these headings:
+
+1. **Solved?** — one line: `Yes` / `Partly (~N %)` / `No`, final verdict,
+   rounds used of the limit (e.g. `VERIFIED, 2 of 2 rounds`).
+2. **If not (or partly): why** — what still fails (case, file:line), why
+   the fix did not get there (wrong assumption, design question, round
+   limit, budget/limit hit), and what the next round would start from.
+3. **If yes: how easy was it** — rounds needed, what each verifier found
+   that the fixer had missed (or "verified on the first try"), surprises,
+   interruptions (limits, resumes, refused briefs), measured cost if
+   available (`loop.sh usage`), otherwise say "not measured".
+4. **New bugs found** — every new B-number with title and one line why;
+   "none" if none. Also decisions taken (where recorded, e.g. IDEA.md §10).
+5. **What changed** — short list of the behaviour change and the files.
+6. **Checks** — orchestrator's own gate (`go test -count=1`, vet, gofmt),
+   broad runs and their numbers, snapshot of the read-only verifier.
+7. **Open / for review** — untested cases, risks, tooling commits on the
+   branch, where the local round reports are (`.claude/bugfix-runs/…`).
+
+End with: "Opened by the loop. The loop never merges — please review and
+merge yourself." (`finish` appends the Claude Code line.)
 
 ## Roles: model, tools, context
 
@@ -146,8 +193,8 @@ agent files hold the rules; briefs stay short:
    from this one, starting at the new Verification bullet); INCONCLUSIVE
    reruns the verifier only (same round, same branch). When the bug is
    VERIFIED, accepted as PARTLY FIXED, or the round limit is reached:
-   write `<run-dir>/pr.md` and run `loop.sh finish` — one PR into
-   `master`, solved or not.
+   write the status report (see "PR status report") and pipe it into
+   `loop.sh finish` — one PR into `master`, solved or not.
 6. Tell the owner: verdict, what is proven (numbers), what is left, cost,
    the PR link (or the compare URL). The owner merges.
 7. **Max. 3 rounds per bug** (the owner can set another limit in the

@@ -1,0 +1,37 @@
+
+{
+  "permissions": {
+    "allow": [
+      "Bash(.claude/skills/bugfix-loop/loop.sh:*)",
+      "Bash(go build:*)",
+      "Bash(go test:*)",
+      "Bash(go vet:*)",
+      "Bash(gofmt:*)",
+      "Bash(go run:*)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(git show:*)",
+      "Bash(mkdir:*)",
+      "Bash(ls:*)",
+      "Bash(cat:*)",
+      "Bash(grep:*)",
+      "Edit(internal/**)",
+      "Edit(testdata/**)",
+      "Edit(TODO.md)",
+      "Edit(README.md)",
+      "Edit(IDEA.md)",
+      "Write(internal/**)",
+      "Write(testdata/**)",
+      "Write(.claude/bugfix-runs/**)"
+    ],
+    "deny": [
+      "Bash(git push origin master:*)",
+      "Bash(git push origin HEAD:master:*)",
+      "Bash(git push origin +master:*)",
+      "Bash(git push --force:*)",
+      "Bash(git push -f:*)",
+      "Bash(gh pr merge:*)"
+    ]
+  }
+}

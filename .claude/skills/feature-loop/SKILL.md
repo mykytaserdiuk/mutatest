@@ -52,7 +52,7 @@ Same rules as the bug-fix loop; only `loop.sh` does git, the agents never.
 | start round 1 | `loop.sh branch v0.4-2 1` — clean tree; `loop-v0.4-2-round-1` from `master` |
 | start round N | `loop.sh branch v0.4-2 N` — from `loop-v0.4-2-round-(N-1)` |
 | end of each round | `loop.sh commit v0.4-2 N "<verdict>"` — only on its branch; new files only under `internal/`, `cmd/`, `testdata/` (no `*.cover`, `*.out`, logs) |
-| item finished | `loop.sh finish v0.4-2 N "loop v0.4-2: <verdict> after N round(s)" <run-dir>/pr.md` — pushes only `loop-v0.4-2-round-*`, never `--force`, never `master`; opens ONE PR (or prints the compare URL when `gh` is missing) |
+| item finished | `<status report> | loop.sh finish v0.4-2 N "loop v0.4-2: <verdict> after N round(s)"` — pushes only `loop-v0.4-2-round-*`, never `--force`, never `master`; opens ONE PR (or prints the compare URL when `gh` is missing) |
 | merge | **never by the loop** — the owner |
 
 ## Running next to the bug-fix loop
@@ -129,12 +129,53 @@ agent file's body pasted into the brief.
 4. `loop.sh commit <ID> <N> "<verdict>"`.
 5. REJECTED → next round (new branch from this one). INCONCLUSIVE → reviewer
    again, same round. ACCEPTED / ACCEPTED WITH FINDINGS / round limit →
-   write `<run-dir>/pr.md` (verdict, acceptance criteria and their results,
-   new B-numbers, what is left, report paths, cost) and `loop.sh finish`.
+   follow "After the loop ends": write the PR status report (see "PR
+   status report" below) and pipe it into `loop.sh finish` (no pr.md).
 6. Tell the owner: verdict, proven numbers, new bugs (B-numbers and
    titles), cost, PR link or compare URL.
 7. **Max. 3 rounds per item** (the owner may set another limit, e.g.
    „maximal 2 Runden“); after that finish with a PR anyway and hand over.
+
+## After the loop ends (owner's rule)
+
+The loop ends when the item is ACCEPTED / ACCEPTED WITH FINDINGS, or the
+round limit is reached. Then, in this order and nothing else:
+
+1. Own gate (`loop.sh gate`, `go test -count=1 ./...`) and `git status`.
+2. `loop.sh commit` of the last round.
+3. Write the **status report** (next section) — the result of the loop.
+4. Pipe it into `loop.sh finish <ID> <N> "<title>"`: one PR into `master`
+   whose **description is that result** (no `pr.md`). Without `gh` the
+   printed link pre-fills title and result; give the owner that link. If
+   the PR already exists (and `gh` is installed), the report becomes a PR
+   comment.
+5. Tell the owner the same result in the chat, with the PR link.
+6. **Stop.** Never start another round, another item or another loop on
+   your own — only when the owner explicitly asks for it in that message.
+
+## PR status report (owner's rule: replaces pr.md)
+
+Title: `loop <ID>: <verdict> after N round(s)`. Headings in this order:
+
+1. **Implemented?** — `Yes` / `Partly` / `No`, final verdict, rounds used
+   of the limit (e.g. `ACCEPTED WITH FINDINGS, 1 of 3 rounds`).
+2. **If not (or partly): why** — which acceptance criteria fail (case,
+   file:line), why the implementation did not get there (design question,
+   wrong assumption, round limit, budget), where a next round would start.
+3. **If yes: how easy was it** — rounds needed, what each reviewer found
+   that the implementer had missed (or "accepted on the first try"),
+   interruptions (limits, resumes), measured cost (`loop.sh usage`) or
+   "not measured".
+4. **Acceptance criteria** — each criterion with its result and evidence.
+5. **New bugs found** — every new B-number the recorder filed, with title
+   and one line why; "none" if none. Decisions taken (IDEA.md §10).
+6. **What changed** — behaviour, files, docs (README/IDEA/TODO).
+7. **Checks** — own gate, broad runs with numbers, reviewer snapshot.
+8. **Open / for review** — untested cases, risks, tooling commits on the
+   branch, local round reports (`.claude/feature-runs/…`).
+
+End with: "Opened by the loop. The loop never merges — please review and
+merge yourself." (`finish` appends the Claude Code line.)
 
 ## Failure modes specific to features
 

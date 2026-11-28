@@ -15,7 +15,7 @@
 #                                  (round 1 from master, N>1 from round N-1)
 #   loop.sh commit <Bxx> <N> <verdict>
 #                                  commit the round on its branch (never master)
-#   loop.sh finish <Bxx> <N> <title> <body-file>
+#   loop.sh finish <Bxx> <N> <title>   (PR status report on stdin)
 #                                  push the bug's loop-* branches, open ONE PR
 #                                  loop-<Bxx>-round-<N> -> master (never merges)
 set -euo pipefail
@@ -170,12 +170,15 @@ commit() {
 
 finish() {
 	local name; name=$(loopbranch "${1:-}" "${2:-}")
-	local title=${3:?usage: loop.sh finish <Bxx> <N> <title> <body-file>}
-	local body=${4:?usage: loop.sh finish <Bxx> <N> <title> <body-file>}
-	[ -f "$body" ] || die "body file $body not found"
+	local title=${3:?usage: loop.sh finish <ID> <N> <title>  (status report on stdin)}
+	[ ! -t 0 ] || die "pipe the PR status report into stdin (see SKILL.md, 'PR status report')"
 	cd "$root"
 	git show-ref --verify --quiet "refs/heads/$name" || die "branch $name does not exist"
 	[ -z "$(git status --porcelain --untracked-files=no)" ] || die "uncommitted changes; run loop.sh commit first"
+	# The status report is the PR description; it is kept outside the repo.
+	local body; body=$(mktemp "${TMPDIR:-/tmp}/loop-pr-XXXX")
+	cat >"$body"
+	[ -s "$body" ] || die "empty PR status report"
 	grep -q 'Generated with \[Claude Code\]' "$body" ||
 		printf '\n%s Generated with [Claude Code](https://claude.com/claude-code)\n' '🤖' >>"$body"
 	local b
@@ -187,14 +190,30 @@ finish() {
 	if command -v gh >/dev/null 2>&1; then
 		local url
 		url=$(gh pr list --head "$name" --base master --state open --json url --jq '.[0].url' 2>/dev/null || true)
-		if [ -n "$url" ]; then echo "PR already open: $url"; return 0; fi
-		gh pr create --base master --head "$name" --title "$title" --body-file "$body"
+		if [ -n "$url" ]; then
+			gh pr comment "$url" --body-file "$body" # later run: status as a comment
+			echo "PR already open, status report added as comment: $url"
+		else
+			gh pr create --base master --head "$name" --title "$title" --body-file "$body"
+		fi
 	else
-		local remote repo
-		remote=$(git remote get-url origin)
-		repo=$(echo "$remote" | sed -E 's#^(git@github\.com:|https://github\.com/)##; s#\.git$##')
-		echo "gh is not installed: open the PR yourself (master <- $name):"
-		echo "https://github.com/$repo/compare/master...$name?expand=1"
+		local repo
+		repo=$(git remote get-url origin | sed -E 's#^(git@github\.com:|https://github\.com/)##; s#\.git$##')
+		echo "gh is not installed: open the PR yourself (master <- $name)."
+		echo "This link pre-fills title and status report:"
+		python3 - "$repo" "$name" "$title" "$body" <<'PY'
+import sys, urllib.parse
+repo, head, title, path = sys.argv[1:]
+body = open(path, encoding="utf-8").read()
+base = f"https://github.com/{repo}/compare/master...{head}?expand=1&title={urllib.parse.quote(title)}"
+url = base + "&body=" + urllib.parse.quote(body)
+if len(url) > 7500:  # browsers/GitHub reject very long URLs
+    print(base)
+    print("(status report too long for the link — paste it from below)")
+    print("-----"); print(body); print("-----")
+else:
+    print(url)
+PY
 	fi
 	echo "The loop never merges. Review and merge the PR yourself."
 }
