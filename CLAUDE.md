@@ -153,7 +153,12 @@ go test ./...
     Passing only the listed checks is not enough to delete an entry;
   - if the bug is **not** (or only partly) gone, the verifier replaces
     `— FIXED (unverified)` in the heading with `— FIX NOT WORKING` and adds
-    a **Verification (<date>):** bullet with its findings;
+    a **Verification (<date>):** bullet that describes **what exactly was
+    wrong with the fix**: which case still fails or was never covered, why
+    (wrong assumption, missed code path, incomplete change, misleading
+    **To verify**), the exact command/input and its actual vs expected
+    result, with file:line evidence. "Does not work" alone is not enough —
+    the next agent must be able to start from this description;
   - **Verification never changes code (owner's rule).** A task "check
     whether bugs are fixed" may only check and update documentation
     (TODO.md, README.md, CLAUDE.md, IDEA.md). It must not edit code, tests

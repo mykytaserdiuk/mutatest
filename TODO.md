@@ -39,8 +39,12 @@ claim comes from the review's self-test and has not been reproduced yet.
 4. **Fix not working** — if the verifier finds the problem is *not* (or
    only partly) gone, it replaces `— FIXED (unverified)` in the heading
    with `— FIX NOT WORKING` and adds a **Verification (<date>):** bullet
-   with its findings (what fails, commands, file:line). The entry stays
-   open for the next fix.
+   that describes **what exactly was wrong with the fix**: which case
+   still fails or was never covered, why (wrong assumption, missed code
+   path, incomplete change, misleading **To verify**), the exact
+   command/input with actual vs expected result, and file:line evidence.
+   "Does not work" alone is not enough — the next agent must be able to
+   start from this description. The entry stays open for the next fix.
 
 **Verification is read-only for code (owner's rule, 2026-11-28):** a
 verification task only checks whether a bug still exists and updates the
