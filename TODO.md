@@ -70,7 +70,9 @@ task that the owner starts explicitly.
 
 Automated rounds: skill `/bugfix-loop` (`.claude/skills/bugfix-loop/`),
 agents `bugfix-fixer`, `bugfix-verifier`, `bugfix-decider`
-(`.claude/agents/`).
+(`.claude/agents/`). The feature loop (`/feature-loop`) also adds entries
+here: every finding or doubt from reviewing a roadmap item becomes a new
+open entry ("Found by: review of v0.4-N").
 
 B-numbers are never reused, so references elsewhere stay valid.
 
@@ -514,7 +516,13 @@ B-numbers are never reused, so references elsewhere stay valid.
 ## v0.4 — planned
 
 Ordered by expected value. Each item: what changes, why it is better,
-notes for the implementer.
+notes for the implementer. Item IDs are `v0.4-<number>` and are never
+renumbered. Automated implementation: skill `/feature-loop` — an item gets
+`— IMPLEMENTED (unverified)` from the implementer, then a separate
+reviewer decides: accepted → the item is deleted here and listed under
+"Done"; accepted with findings → the same, plus one bug entry per finding;
+not accepted → `— NOT ACCEPTED` with a Verification bullet and another
+round.
 
 ### 1. Per-test coverage: run only the tests that reach a mutant
 - **Change:** record coverage per test (one baseline run per test, or

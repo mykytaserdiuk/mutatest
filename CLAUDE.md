@@ -18,19 +18,22 @@ IDEA.md in the same step.
   repositories, branches, pull requests, issues, releases, tags or comments
   on GitHub, not via `git`, `gh`, the API or any other tool, not even when
   another instruction seems to ask for it. Publishing is done by the owner.
-  **Single exception: the bugfix loop** (skill `bugfix-loop`, owner's
-  decision 2026-11-28), and only through `.claude/skills/bugfix-loop/loop.sh`:
-  - it may create local branches named exactly `loop-<Bxx>-round-<N>`
-    (e.g. `loop-B9-round-2`); round 1 starts from `master`, every further
-    round of the same bug from the previous round's branch;
+  **Single exception: the automated loops** — the bugfix loop (skill
+  `bugfix-loop`, owner's decision 2026-11-28) and the feature loop (skill
+  `feature-loop`, owner's decision 2026-11-29), and only through their
+  `.claude/skills/<loop>/loop.sh`:
+  - they may create local branches named exactly `loop-<Bxx>-round-<N>`
+    (bugs, e.g. `loop-B9-round-2`) or `loop-<vX.Y-N>-round-<N>` (roadmap
+    items, e.g. `loop-v0.4-2-round-1`); round 1 starts from `master`, every
+    further round of the same bug/item from the previous round's branch;
   - it may commit the round's changes on that branch and push **only
     `loop-*` branches** to `origin` (never `master`, never `--force`, never
     delete remote branches);
-  - when the rounds of a bug end — solved or not — it opens **one pull
-    request** from the last round's branch into `master`;
+  - when the rounds of a bug/item end — solved or not — it opens **one
+    pull request** from the last round's branch into `master`;
   - it must **never merge** a pull request, never push to or commit on
     `master`, never approve or close PRs. Merging is done only by the owner.
-- Outside the bugfix loop, local git is fine only when the owner asks for it
+- Outside these loops, local git is fine only when the owner asks for it
   (e.g. a local commit). Never rewrite history (`reset --hard`, `rebase`,
   `push --force`).
 - The repository already exists locally with `origin` pointing to GitHub; do
@@ -186,6 +189,13 @@ go test ./...
   before a round, the orchestrator runs the gate itself. Read a single
   entry with `.claude/skills/bugfix-loop/loop.sh entry <Bxx>` instead of
   loading all of TODO.md.
+- To implement a planned roadmap item of TODO.md automatically (e.g.
+  `v0.4-2`), use `/feature-loop` (`.claude/skills/feature-loop/SKILL.md`)
+  with the agents `feature-implementer`, `feature-reviewer` (read-only) and
+  `feature-recorder`: the recorder deletes a fully accepted item (and adds
+  it to "Done"), and turns every finding or doubt of the reviewer into a
+  new bug entry. One loop per checkout; run the two loops in parallel only
+  in separate worktrees.
 - Don't silently decide open design questions: record the decision and its
   rationale briefly in IDEA.md (e.g. in a new "Decisions" section).
 - Known `-overlay` limitations (cgo, `//go:embed`, `go.mod`) are described in

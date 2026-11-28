@@ -23,6 +23,9 @@
 # Reports and logs of automated bugfix rounds (skill bugfix-loop)
 .claude/bugfix-runs/
 
+# Reports of automated feature rounds (skill feature-loop)
+.claude/feature-runs/
+
 # Environment files
 .env
 .env.*
