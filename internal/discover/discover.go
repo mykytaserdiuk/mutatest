@@ -211,6 +211,17 @@ func (r *Result) Affected(pkg string) []string {
 	return out
 }
 
+// TestPackages returns the packages that have a test binary (test files),
+// sorted.
+func (r *Result) TestPackages() []string {
+	out := make([]string, 0, len(r.tests))
+	for root := range r.tests {
+		out = append(out, root)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // Lookup returns an export-data lookup function for type-checking pkg,
 // suitable for importer.ForCompiler(fset, "gc", lookup).
 func (r *Result) Lookup(pkg *Package) func(path string) (io.ReadCloser, error) {

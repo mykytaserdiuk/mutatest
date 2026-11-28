@@ -85,6 +85,14 @@ func TestPassed(t *testing.T) {
 			want: Survived,
 		},
 		{
+			name: "the only test skips itself",
+			out: `{"Action":"start","Package":"p"}
+{"Action":"run","Package":"p","Test":"TestIntegration"}
+{"Action":"skip","Package":"p","Test":"TestIntegration"}
+{"Action":"pass","Package":"p"}`,
+			want: NoTests,
+		},
+		{
 			name: "-run matches nothing",
 			out: `{"Action":"start","Package":"p"}
 {"Action":"output","Package":"p","Output":"testing: warning: no tests to run\n"}

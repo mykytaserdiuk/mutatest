@@ -118,7 +118,10 @@ agent files hold the rules; briefs stay short:
 - Before the verifier: `S1=$(loop.sh snapshot)`. After it: snapshot must be
   identical, else the verifier wrote into the repo → its verdict is void
   (record it, rerun).
-- Pass the verifier's final message to the decider **verbatim**.
+- Pass the verifier's final message to the decider **verbatim**. If it
+  goes via a file in the run dir, the file must exist **before** the
+  decider starts (B5 round 2: the decider started first, correctly found
+  no report and said INCONCLUSIVE; it had to be resumed).
 - Agents waiting on background work: they are told to run long commands in
   the foreground (Bash timeout 600 000 ms); if one still stops "waiting",
   resume it with `SendMessage` instead of starting a new agent.

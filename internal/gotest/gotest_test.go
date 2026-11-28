@@ -2,6 +2,7 @@ package gotest
 
 import (
 	"slices"
+	"sort"
 	"testing"
 	"time"
 )
@@ -54,24 +55,65 @@ func TestTimedOut(t *testing.T) {
 	}
 }
 
-func TestTestsRan(t *testing.T) {
+func TestTestedPackages(t *testing.T) {
 	tests := []struct {
 		name string
 		out  string
-		want bool
+		want []string
 	}{
-		{"test run", run, true},
+		{"test run", run, []string{"example.com/a"}},
 		{"no tests to run", `{"Action":"start","Package":"p"}
 {"Action":"output","Package":"p","Output":"testing: warning: no tests to run\n"}
-{"Action":"pass","Package":"p"}`, false},
-		{"package-level run event only", `{"Action":"run","Package":"p"}`, false},
-		{"plain output naming a test", "=== RUN   TestX\n", false},
-		{"empty", "", false},
+{"Action":"pass","Package":"p"}`, nil},
+		{"package-level run event only", `{"Action":"run","Package":"p"}`, nil},
+		{"plain output naming a test", "=== RUN   TestX\n", nil},
+		{"empty", "", nil},
+		{"only test skips itself", `{"Action":"run","Package":"p","Test":"TestX"}
+{"Action":"skip","Package":"p","Test":"TestX"}
+{"Action":"pass","Package":"p"}`, nil},
+		{"failing test counts", `{"Action":"run","Package":"p","Test":"TestX"}
+{"Action":"fail","Package":"p","Test":"TestX"}
+{"Action":"fail","Package":"p"}`, []string{"p"}},
+		{"every subtest skips, parent passes", `{"Action":"run","Package":"p","Test":"TestP"}
+{"Action":"run","Package":"p","Test":"TestP/a"}
+{"Action":"skip","Package":"p","Test":"TestP/a"}
+{"Action":"run","Package":"p","Test":"TestP/b"}
+{"Action":"skip","Package":"p","Test":"TestP/b"}
+{"Action":"pass","Package":"p","Test":"TestP"}`, nil},
+		{"one subtest passes", `{"Action":"run","Package":"p","Test":"TestP"}
+{"Action":"run","Package":"p","Test":"TestP/a"}
+{"Action":"skip","Package":"p","Test":"TestP/a"}
+{"Action":"run","Package":"p","Test":"TestP/b/c"}
+{"Action":"pass","Package":"p","Test":"TestP/b/c"}
+{"Action":"pass","Package":"p","Test":"TestP"}`, []string{"p"}},
+		// -run 'TestP/none$': the parent body runs, no subtest matches.
+		{"parent without matching subtest", `{"Action":"run","Package":"p","Test":"TestP"}
+{"Action":"pass","Package":"p","Test":"TestP"}`, []string{"p"}},
+		{"example without subtests", `{"Action":"run","Package":"p","Test":"ExampleF"}
+{"Action":"pass","Package":"p","Test":"ExampleF"}`, []string{"p"}},
+		{"per package", `{"Action":"run","Package":"a","Test":"TestA"}
+{"Action":"pass","Package":"a","Test":"TestA"}
+{"Action":"pass","Package":"a"}
+{"Action":"output","Package":"c","Output":"testing: warning: no tests to run\n"}
+{"Action":"pass","Package":"c"}
+{"Action":"run","Package":"d","Test":"TestD"}
+{"Action":"skip","Package":"d","Test":"TestD"}
+{"Action":"pass","Package":"d"}`, []string{"a"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := TestsRan(Parse([]byte(tt.out))); got != tt.want {
-				t.Errorf("TestsRan = %v, want %v", got, tt.want)
+			evs := Parse([]byte(tt.out))
+			got := TestedPackages(evs)
+			var names []string
+			for p := range got {
+				names = append(names, p)
+			}
+			sort.Strings(names)
+			if !slices.Equal(names, tt.want) {
+				t.Errorf("TestedPackages = %v, want %v", names, tt.want)
+			}
+			if ran := TestsRan(evs); ran != (len(tt.want) > 0) {
+				t.Errorf("TestsRan = %v, want %v", ran, len(tt.want) > 0)
 			}
 		})
 	}

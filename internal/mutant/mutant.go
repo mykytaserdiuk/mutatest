@@ -36,7 +36,10 @@ type Mutant struct {
 	Before      string // shortened context before the change, e.g. "a < b"
 	After       string // shortened context after the change, e.g. "a <= b"
 	Covered     bool   // executed by the selected tests
-	Ignored     bool   // suppressed by a //mutatest:ignore directive
+	// Tested: executed in a test binary in which a test actually ran (see
+	// Options.Tested). A passing run proves nothing for an untested mutant.
+	Tested  bool
+	Ignored bool // suppressed by a //mutatest:ignore directive
 }
 
 // Apply returns a copy of src with the mutation applied.
@@ -57,6 +60,9 @@ func (m Mutant) Apply(src []byte) ([]byte, error) {
 type Options struct {
 	Mutators []mutator.Mutator
 	Coverage *coverage.Profile // nil: every mutant counts as covered
+	// Tested is the coverage of only those test binaries in which a test
+	// actually ran; nil: Coverage is used (every binary ran a test).
+	Tested *coverage.Profile
 	// Uncovered also generates mutants in code the selected tests never
 	// execute (Covered == false). By default only executed code is mutated:
 	// packages and files without executed code are not even analysed.
@@ -170,6 +176,7 @@ type fileCtx struct {
 	rel      string
 	pkg      string
 	coverKey string
+	tested   *coverage.Profile
 	cov      *coverage.Profile
 }
 
@@ -273,6 +280,7 @@ func generatePackage(res *discover.Result, pkg *discover.Package, opts Options) 
 			pkg:      pkg.ImportPath,
 			coverKey: pkg.ImportPath + "/" + filepath.Base(path),
 			cov:      opts.Coverage,
+			tested:   opts.Tested,
 		}
 		mc := &mutator.Context{Fset: fset, Src: srcs[i], Info: info, Pkg: tpkg}
 		dd := &dedup{src: srcs[i], seen: make(map[string]int)}
@@ -368,6 +376,10 @@ func (fc fileCtx) newMutant(mutatorID string, mt mutator.Mutation) Mutant {
 		Before:      Shorten(before),
 		After:       Shorten(after),
 		Covered:     fc.cov == nil || fc.cov.Covered(fc.coverKey, start.Line, start.Column),
+	}
+	m.Tested = m.Covered
+	if fc.tested != nil {
+		m.Tested = fc.tested.Covered(fc.coverKey, start.Line, start.Column)
 	}
 	sum := sha256.Sum256(fmt.Appendf(nil, "%s\x00%d\x00%d\x00%s\x00%s", m.RelFile, m.Offset, m.End, m.Mutator, m.Replacement))
 	m.ID = hex.EncodeToString(sum[:6])

@@ -162,6 +162,8 @@ func init() { Result = compute(3, 2) }
 import "testing"
 
 func TestNothing(t *testing.T) {}
+
+func TestIntegration(t *testing.T) { t.Skip("needs a database") }
 `,
 	}
 	for name, src := range files {
@@ -176,6 +178,8 @@ func TestNothing(t *testing.T) {}
 		wantWarning bool
 	}{
 		{run: "TestNone$", want: runner.NoTests, wantWarning: true},
+		// A test that skips itself did not test anything.
+		{run: "TestIntegration$", want: runner.NoTests, wantWarning: true},
 		// TestNothing runs while init() executes the code: a real gap.
 		{run: "TestNothing$", want: runner.Survived},
 	}
@@ -197,6 +201,97 @@ func TestNothing(t *testing.T) {}
 			warned := strings.Contains(strings.Join(logs, "\n"), "baseline ran no test")
 			if warned != tt.wantWarning {
 				t.Errorf("baseline warning = %v, want %v; logs:\n%s", warned, tt.wantWarning, strings.Join(logs, "\n"))
+			}
+		})
+	}
+}
+
+// TestNoTestsPerPackage covers a mutated package linked into two test
+// binaries of which only one runs a test: code executed only by the other
+// (from init) is NO_TESTS, code the running test reaches stays SURVIVED.
+func TestNoTestsPerPackage(t *testing.T) {
+	if testing.Short() {
+		t.Skip("end-to-end test runs go test once per mutant")
+	}
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod": "module multi\n\ngo 1.22\n",
+		"lib/lib.go": `package lib
+
+func Compute(x int) int {
+	if x > 2 {
+		return x * 3
+	}
+	return x + 1
+}
+`,
+		"a/a_test.go": `package a
+
+import (
+	"testing"
+
+	"multi/lib"
+)
+
+func TestA(t *testing.T) { _ = lib.Compute(5) }
+`,
+		"c/c.go": `package c
+
+import "multi/lib"
+
+var V int
+
+func init() { V = lib.Compute(1) }
+`,
+		"c/c_test.go": `package c
+
+import "testing"
+
+func TestC(t *testing.T) { _ = V }
+`,
+	}
+	for name, src := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tests := []struct {
+		run         string
+		want        map[string]runner.Status // keyed by the mutant's Before
+		wantWarning bool
+	}{
+		// Only TestA runs: x + 1 is executed only in c's binary.
+		{run: "TestA$", want: map[string]runner.Status{"x * 3": runner.Survived, "x + 1": runner.NoTests}, wantWarning: true},
+		// Both binaries run a test: both mutants are real gaps.
+		{run: "", want: map[string]runner.Status{"x * 3": runner.Survived, "x + 1": runner.Survived}},
+	}
+	for _, tt := range tests {
+		t.Run("run="+tt.run, func(t *testing.T) {
+			var logs []string
+			entries, err := Run(context.Background(), Config{
+				Dir:      dir,
+				Run:      tt.run,
+				Mutators: []string{"arith"},
+				Logf:     func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := make(map[string]runner.Status)
+			for _, e := range entries {
+				got[e.Mutant.Before] = e.Status
+			}
+			if !maps.Equal(got, tt.want) {
+				t.Errorf("statuses = %v, want %v", got, tt.want)
+			}
+			warned := strings.Contains(strings.Join(logs, "\n"), "no test ran in multi/c")
+			if warned != tt.wantWarning {
+				t.Errorf("package warning = %v, want %v; logs:\n%s", warned, tt.wantWarning, strings.Join(logs, "\n"))
 			}
 		})
 	}

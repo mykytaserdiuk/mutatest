@@ -169,7 +169,7 @@ Rules:
 | `COMPILE_ERROR` | mutant does not build | ignored |
 | `NOT_COVERED` | code not executed by the selected tests (only generated with `-uncovered`) | ignored (reported separately) |
 | `SKIPPED` | marked with `//mutatest:ignore`, or no test package links the code | ignored |
-| `NO_TESTS` | `go test` exited 0 but no test started (no `run` event with a test name) | ignored (always listed) |
+| `NO_TESTS` | `go test` exited 0 but no test ran (no leaf test ended in pass/fail; skipped tests do not count), or the mutated code only ran in test binaries without a running test | ignored (always listed) |
 
 Distinguishing test failures from compile errors: use `go test -json`
 (build errors show up as `[build failed]` / `setup failed` or as
@@ -437,16 +437,40 @@ type Entry struct {
   does not prove that a test saw the mutant: with a `-run`/`-skip` that
   selects nothing, `go test` passes ("no tests to run"), yet code run from
   `init()` is covered in the baseline, so its mutants are run. A passing
-  mutant run without any `run` event that names a test
-  (`gotest.TestsRan`) gets the dedicated status `NO_TESTS`, not `ERROR` or
-  `SKIPPED`: it is neither a mutatest failure nor a deliberate exclusion
-  but a hint at the test selection. Like `NOT_COVERED` it is left out of
-  the score (it says nothing about the tests) and, like `SURVIVED`, it is
-  listed without `-v` so it is not missed. The baseline is not made to
-  fail when it runs no test (that would turn a so far valid run of a
-  package without tests into an error); it prints a warning instead. The
-  check is per mutant run over all affected packages: one test in any of
-  them is enough for `SURVIVED`.
+  mutant run in which no test ran (`gotest.TestsRan`) gets the dedicated
+  status `NO_TESTS`, not `ERROR` or `SKIPPED`: it is neither a mutatest
+  failure nor a deliberate exclusion but a hint at the test selection.
+  Like `NOT_COVERED` it is left out of the score (it says nothing about
+  the tests) and, like `SURVIVED`, it is listed without `-v` so it is not
+  missed. The baseline is not made to fail when it runs no test (that
+  would turn a so far valid run of a package without tests into an
+  error); it prints a warning instead.
+  - *What counts as a test that ran (round 2):* a test, example or fuzz
+    seed without subtest events (a leaf) that ended in `pass` or `fail`.
+    A test that ends in `skip` (typical: integration tests behind an env
+    variable) tested nothing. A parent test counts through its subtests;
+    if every subtest skips, it does not count. **Decision — subtest filter
+    without a match** (`-run 'TestP/none$'`): the parent then has no
+    subtest events and counts as a leaf, i.e. a passing mutant is
+    `SURVIVED`. Reason: the parent's body did run (setup, assertions
+    before `t.Run`) and could have failed; go test itself reports it as a
+    passed test; telling an assertion-free parent from one with checks is
+    not possible from the events, and calling it `NO_TESTS` would hide
+    real gaps in such bodies.
+  - *Per test binary (round 2):* a mutated package is linked into several
+    test binaries; one running test in any of them does not prove that
+    the mutated code ran where a test was running (e.g. it only runs from
+    `init()` of a package whose tests `-run` filters out). If the baseline
+    has test binaries with and without a running test, mutatest runs the
+    baseline a second time with coverage, restricted to the packages whose
+    tests ran (`pipeline.testedCoverage`, cost: their test time once more,
+    only in this mixed case). A mutant covered by the first but not by
+    this profile (`Mutant.Tested == false`) is `NO_TESTS` instead of
+    `SURVIVED`; it is still run, so a failing run (e.g. a panic in that
+    `init()`) stays `KILLED`. mutatest warns which packages ran no test.
+  - The baseline warning when no test ran at all does not promise
+    `NO_TESTS`: if no coverage is written (`TestMain` exits without
+    `m.Run`), the mutants are `NOT_COVERED`.
 - **Process groups (Unix):** `go test` runs with `Setpgid`; on timeout the
   whole group is killed. Other OSes only kill the `go` process.
 
