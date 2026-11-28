@@ -1,6 +1,7 @@
 package report
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -35,6 +36,32 @@ func TestSummaryAndScore(t *testing.T) {
 	}
 	if _, ok := (Summary{NotCovered: 3}).Score(); ok {
 		t.Error("Score of nothing tested should not be ok")
+	}
+}
+
+func TestWriteJSON(t *testing.T) {
+	entries := []Entry{entry(runner.Killed, "a"), entry(runner.Survived, "a && b")}
+	var b strings.Builder
+	if err := WriteJSON(&b, entries); err != nil {
+		t.Fatal(err)
+	}
+	var got jsonReport
+	if err := json.Unmarshal([]byte(b.String()), &got); err != nil {
+		t.Fatalf("invalid JSON: %v\n%s", err, b.String())
+	}
+	if got.Summary.Total != 2 || got.Summary.Score == nil || *got.Summary.Score != 50 {
+		t.Errorf("summary = %+v", got.Summary)
+	}
+	if len(got.Mutants) != 2 || got.Mutants[1].Status != "SURVIVED" || got.Mutants[1].Before != "a && b" {
+		t.Errorf("mutants = %+v", got.Mutants)
+	}
+
+	b.Reset()
+	if err := WriteJSON(&b, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), `"score": null`) {
+		t.Errorf("empty report should have a null score:\n%s", b.String())
 	}
 }
 

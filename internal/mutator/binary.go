@@ -20,14 +20,14 @@ var arithSwaps = map[token.Token]token.Token{
 
 func (Arith) ID() string { return "arith" }
 
-func (Arith) Mutations(n ast.Node, info *types.Info) []Mutation {
-	be, to, ok := binarySwap(n, info, arithSwaps)
+func (Arith) Mutations(n ast.Node, c *Context) []Mutation {
+	be, to, ok := binarySwap(n, c, arithSwaps)
 	// "+" is also string concatenation; only mutate numeric operands.
-	if !ok || !isNumeric(info, be.X) {
+	if !ok || !isNumeric(c.typeOf(be.X)) {
 		return nil
 	}
 	// x * 0 -> x / 0 does not compile.
-	if to == token.QUO && isZero(info, be.Y) {
+	if to == token.QUO && c.isZeroConst(be.Y) {
 		return nil
 	}
 	return replaceOp(be, to)
@@ -45,8 +45,8 @@ var relationalSwaps = map[token.Token]token.Token{
 
 func (Relational) ID() string { return "relational" }
 
-func (Relational) Mutations(n ast.Node, info *types.Info) []Mutation {
-	if be, to, ok := binarySwap(n, info, relationalSwaps); ok {
+func (Relational) Mutations(n ast.Node, c *Context) []Mutation {
+	if be, to, ok := binarySwap(n, c, relationalSwaps); ok {
 		return replaceOp(be, to)
 	}
 	return nil
@@ -62,8 +62,8 @@ var equalitySwaps = map[token.Token]token.Token{
 
 func (Equality) ID() string { return "equality" }
 
-func (Equality) Mutations(n ast.Node, info *types.Info) []Mutation {
-	if be, to, ok := binarySwap(n, info, equalitySwaps); ok {
+func (Equality) Mutations(n ast.Node, c *Context) []Mutation {
+	if be, to, ok := binarySwap(n, c, equalitySwaps); ok {
 		return replaceOp(be, to)
 	}
 	return nil
@@ -79,8 +79,8 @@ var logicalSwaps = map[token.Token]token.Token{
 
 func (Logical) ID() string { return "logical" }
 
-func (Logical) Mutations(n ast.Node, info *types.Info) []Mutation {
-	if be, to, ok := binarySwap(n, info, logicalSwaps); ok {
+func (Logical) Mutations(n ast.Node, c *Context) []Mutation {
+	if be, to, ok := binarySwap(n, c, logicalSwaps); ok {
 		return replaceOp(be, to)
 	}
 	return nil
@@ -89,40 +89,32 @@ func (Logical) Mutations(n ast.Node, info *types.Info) []Mutation {
 // binarySwap matches a non-constant binary expression whose operator has a
 // replacement in swaps. Constant expressions are skipped: mutating them can
 // break compilation (overflow, division by zero, array lengths).
-func binarySwap(n ast.Node, info *types.Info, swaps map[token.Token]token.Token) (*ast.BinaryExpr, token.Token, bool) {
+func binarySwap(n ast.Node, c *Context, swaps map[token.Token]token.Token) (*ast.BinaryExpr, token.Token, bool) {
 	be, ok := n.(*ast.BinaryExpr)
 	if !ok {
 		return nil, token.ILLEGAL, false
 	}
 	to, ok := swaps[be.Op]
-	if !ok || isConstant(info, be) {
+	if !ok || c.isConstant(be) {
 		return nil, token.ILLEGAL, false
 	}
 	return be, to, true
 }
 
 func replaceOp(be *ast.BinaryExpr, to token.Token) []Mutation {
-	return []Mutation{{
-		Start:       be.OpPos,
-		End:         be.OpPos + token.Pos(len(be.Op.String())),
+	return []Mutation{replaceToken(be.OpPos, be.Op, to, be)}
+}
+
+func replaceToken(pos token.Pos, from, to token.Token, ctx ast.Node) Mutation {
+	return Mutation{
+		Start:       pos,
+		End:         pos + token.Pos(len(from.String())),
 		Replacement: to.String(),
-		Context:     be,
-	}}
+		Context:     ctx,
+	}
 }
 
-func isConstant(info *types.Info, e ast.Expr) bool {
-	if info == nil {
-		return false
-	}
-	tv, ok := info.Types[e]
-	return ok && tv.Value != nil
-}
-
-func isNumeric(info *types.Info, e ast.Expr) bool {
-	if info == nil {
-		return false
-	}
-	t := info.TypeOf(e)
+func isNumeric(t types.Type) bool {
 	if t == nil {
 		return false
 	}
@@ -130,8 +122,12 @@ func isNumeric(info *types.Info, e ast.Expr) bool {
 	return ok && b.Info()&types.IsNumeric != 0
 }
 
-func isZero(info *types.Info, e ast.Expr) bool {
-	tv, ok := info.Types[e]
+// isZeroConst reports whether e is a numeric constant equal to zero.
+func (c *Context) isZeroConst(e ast.Expr) bool {
+	if c.Info == nil {
+		return false
+	}
+	tv, ok := c.Info.Types[e]
 	if !ok || tv.Value == nil {
 		return false
 	}

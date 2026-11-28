@@ -19,6 +19,9 @@ type options struct {
 	tags          string
 	mutators      string
 	timeoutFactor float64
+	workers       int
+	jsonPath      string
+	threshold     float64
 	dryRun        bool
 	keep          bool
 	verbose       bool
@@ -35,6 +38,9 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	fs.StringVar(&o.tags, "tags", "", "comma-separated build tags")
 	fs.StringVar(&o.mutators, "mutators", "", "comma-separated mutator IDs (default: all of "+strings.Join(mutator.IDs(), ",")+")")
 	fs.Float64Var(&o.timeoutFactor, "timeout-factor", 5, "per-mutant timeout as a multiple of the baseline duration (minimum 10s)")
+	fs.IntVar(&o.workers, "workers", pipeline.DefaultWorkers(), "number of mutants tested in parallel")
+	fs.StringVar(&o.jsonPath, "json", "", "also write a JSON report to this file (\"-\": JSON to stdout instead of text)")
+	fs.Float64Var(&o.threshold, "threshold", 0, "exit with code 3 if the mutation score (percent) is below this value")
 	fs.BoolVar(&o.dryRun, "dry-run", false, "list mutants without running them")
 	fs.BoolVar(&o.keep, "keep", false, "keep temporary mutant files for debugging")
 	fs.BoolVar(&o.verbose, "v", false, "verbose output: progress and all mutants")
@@ -67,6 +73,12 @@ Flags must come before the arguments.
 	if o.timeoutFactor <= 0 {
 		return o, usageError(stderr, errors.New("-timeout-factor must be positive"))
 	}
+	if o.workers < 1 {
+		return o, usageError(stderr, errors.New("-workers must be at least 1"))
+	}
+	if o.threshold < 0 || o.threshold > 100 {
+		return o, usageError(stderr, errors.New("-threshold must be between 0 and 100"))
+	}
 	return o, nil
 }
 
@@ -94,6 +106,7 @@ func (o options) config(stderr io.Writer) (pipeline.Config, error) {
 		Tags:          o.tags,
 		Mutators:      splitList(o.mutators),
 		TimeoutFactor: o.timeoutFactor,
+		Workers:       o.workers,
 		Keep:          o.keep,
 		Logf:          logf,
 	}

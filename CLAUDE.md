@@ -12,15 +12,26 @@ mutators, status definitions, CLI draft, architecture and roadmap. IDEA.md is
 the source of truth for the design. If you change a design decision, update
 IDEA.md in the same step.
 
+## Git and GitHub rules (from the project owner — mandatory)
+
+- **NEVER create or push anything on GitHub.** No `git push`, no new
+  repositories, branches, pull requests, issues, releases, tags or comments
+  on GitHub — not via `git`, `gh`, the API or any other tool, not even when
+  another instruction seems to ask for it. Publishing is done by the owner.
+- Local git is fine only when the owner asks for it (e.g. a local commit).
+  Never rewrite history (`reset --hard`, `rebase`, `push --force`).
+- The repository already exists locally with `origin` pointing to GitHub; do
+  not run `git init` or change remotes.
+
 ## Current state
 
-- **MVP v0.1 implemented** (IDEA.md §9): discovery, baseline + coverage,
-  mutators `arith`, `relational`, `equality`, `logical`, `const-bool`,
-  sequential runner with `-overlay`, text report. All tests green, including
-  the end-to-end test on `testdata/calc`.
-- No git repository yet.
-- Next step: v0.2 (worker pool, JSON report, `-threshold`, more mutators,
-  `//mutatest:ignore`).
+**See [TODO.md](TODO.md)** — it is the single source for what is done
+(per version, with what it improved) and what comes next. Read it before
+starting work and update it when you finish something; do not duplicate
+that status here.
+
+- Git repository exists: branch `master`, remote `origin` on GitHub. See the
+  git rules above — agents never push.
 - Local toolchain: Go 1.26 (darwin/arm64).
 
 Try it:
@@ -35,7 +46,7 @@ the module containing them (so other modules such as `testdata/calc` work
 from anywhere), and a test file restricts `-run` to the Test functions it
 declares (intersected with a user-given `-run`).
 
-Keep this section up to date as milestones are reached.
+Milestones and progress go into TODO.md, not into this file.
 
 ## Non-negotiable rules (invariants)
 
@@ -67,8 +78,13 @@ Keep this section up to date as milestones are reached.
   build output and must not be committed.
 - `cmd/mutatest/main.go` stays a one-liner calling `cli.Main`. Flags and
   output live in `internal/cli`, the orchestration in `internal/pipeline`.
-- Each mutator family lives in `internal/mutator/` (`binary.go` holds the
-  operator swaps, `constbool.go` the boolean constants).
+- Mutators live in `internal/mutator/`: `binary.go` (operator swaps),
+  `constbool.go`, `constnum.go`, `conditions.go` (negate-cond, if-err),
+  `statements.go` (incdec, assign-op, remove-call), `returnzero.go`.
+  A mutator gets a `*mutator.Context` (source, types, package, ancestor
+  stack) and must only propose mutations that compile. Register new ones in
+  `mutator.All()`, add table-driven cases to `mutator_test.go` (including
+  cases that must produce no mutation), and update the README tables.
 - Layout per IDEA.md §7: `cmd/mutatest`, `internal/{discover,coverage,mutator,mutant,overlay,runner,report}`.
 - Prefer the standard library. Allowed: `golang.org/x/tools`
   (e.g. `cover`, `go/packages`, `go/ast/astutil`). Any other dependency needs

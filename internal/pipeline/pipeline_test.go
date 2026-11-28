@@ -30,7 +30,11 @@ func TestRun(t *testing.T) {
 	dir := calcDir(t)
 	before := hashTree(t, dir)
 
-	entries, err := Run(context.Background(), Config{Dir: dir})
+	entries, err := Run(context.Background(), Config{
+		Dir:      dir,
+		Mutators: []string{"arith", "relational", "equality", "logical", "const-bool"},
+		Workers:  1,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,6 +54,73 @@ func TestRun(t *testing.T) {
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("outcomes:\n got  %v\n want %v", got, want)
+	}
+
+	if after := hashTree(t, dir); !maps.Equal(before, after) {
+		t.Errorf("source tree was modified during the run")
+	}
+}
+
+// TestRunV02 covers the v0.2 mutators, ignore directives and parallel
+// workers on testdata/inventory.
+func TestRunV02(t *testing.T) {
+	if testing.Short() {
+		t.Skip("end-to-end test runs go test once per mutant")
+	}
+	dir, err := filepath.Abs(filepath.Join("..", "..", "testdata", "inventory"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := hashTree(t, dir)
+
+	entries, err := Run(context.Background(), Config{
+		Dir:      dir,
+		Mutators: []string{"const-num", "negate-cond", "if-err", "incdec", "assign-op", "return-zero", "remove-call"},
+		Workers:  4,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := make(map[string]runner.Status)
+	for _, e := range entries {
+		got[e.Mutant.Mutator+" "+e.Mutant.Before+" → "+e.Mutant.After] = e.Status
+	}
+	want := map[string]runner.Status{
+		"assign-op s.items += n → s.items -= n":                      runner.Killed,
+		`remove-call s.record("add") → if false { s.record("add") }`: runner.Survived, // the log is never checked
+		"negate-cond s.items == 0 → !(s.items == 0)":                 runner.Killed,
+		"const-num s.items == 0 → s.items == 1":                      runner.Killed,
+		"return-zero return 0, ErrEmpty → return 0, nil":             runner.Killed,
+		"const-num return 0, ErrEmpty → return 1, ErrEmpty":          runner.Survived, // value ignored on error
+		"incdec s.items-- → s.items++":                               runner.Killed,
+		"return-zero return s.items, nil → return 0, nil":            runner.Killed,
+		"negate-cond err != nil → !(err != nil)":                     runner.Killed,
+		"if-err err != nil → false && (err != nil)":                  runner.Survived, // error path untested
+		"return-zero return nil, err → return nil, nil":              runner.NotCovered,
+		"return-zero return s.items >= Limit → return false":         runner.Skipped, // //mutatest:ignore
+		"negate-cond qty > 10 → !(qty > 10)":                         runner.Killed,
+		"const-num qty > 10 → qty > 0":                               runner.Survived, // boundary untested
+		"const-num qty > 10 → qty > 11":                              runner.Survived,
+		"const-num return 5 → return 0":                              runner.Killed,
+		"const-num return 5 → return 6":                              runner.Killed,
+		"return-zero return 5 → return 0":                            runner.Killed,
+		"const-num return 0 → return 1":                              runner.NotCovered,
+	}
+	if !maps.Equal(got, want) {
+		for k, v := range got {
+			if want[k] != v {
+				t.Errorf("got  %-70s %v (want %v)", k, v, want[k])
+			}
+		}
+		for k, v := range want {
+			if _, ok := got[k]; !ok {
+				t.Errorf("missing %-67s %v", k, v)
+			}
+		}
+	}
+	if len(entries) != len(want) {
+		t.Errorf("got %d entries, want %d (duplicate keys?)", len(entries), len(want))
 	}
 
 	if after := hashTree(t, dir); !maps.Equal(before, after) {

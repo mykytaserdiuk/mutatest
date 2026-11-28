@@ -20,17 +20,65 @@ type Mutation struct {
 	Context ast.Node
 }
 
+// Context gives mutators access to everything known about the node.
+type Context struct {
+	Fset *token.FileSet
+	Src  []byte         // source of the file being mutated
+	Info *types.Info    // may be incomplete if the package has type errors
+	Pkg  *types.Package // the package being mutated; may be nil
+
+	// Stack holds the ancestors of the current node, outermost first.
+	Stack []ast.Node
+
+	uses map[types.Object]int // lazily built use counts, see dropsLastUse
+}
+
+// Text returns the source text of n.
+func (c *Context) Text(n ast.Node) string {
+	return string(c.Src[c.Fset.Position(n.Pos()).Offset:c.Fset.Position(n.End()).Offset])
+}
+
+// Parent returns the direct parent of the current node, or nil.
+func (c *Context) Parent() ast.Node {
+	if len(c.Stack) == 0 {
+		return nil
+	}
+	return c.Stack[len(c.Stack)-1]
+}
+
 // Mutator proposes mutations for AST nodes. Implementations must only
-// propose mutations that still type-check; info may be incomplete if the
-// package has type errors, in which case uncertain nodes are skipped.
+// propose mutations that still compile; when type information is missing
+// for a node, they skip it.
 type Mutator interface {
 	ID() string
-	Mutations(n ast.Node, info *types.Info) []Mutation
+	Mutations(n ast.Node, c *Context) []Mutation
+}
+
+// Walk visits every node of f in source order and calls emit for each
+// mutation proposed by ms. It maintains c.Stack while walking.
+func Walk(f *ast.File, c *Context, ms []Mutator, emit func(Mutator, Mutation)) {
+	c.Stack = c.Stack[:0]
+	ast.Inspect(f, func(n ast.Node) bool {
+		if n == nil {
+			c.Stack = c.Stack[:len(c.Stack)-1]
+			return false
+		}
+		for _, m := range ms {
+			for _, mt := range m.Mutations(n, c) {
+				emit(m, mt)
+			}
+		}
+		c.Stack = append(c.Stack, n)
+		return true
+	})
 }
 
 // All returns every available mutator in a fixed order.
 func All() []Mutator {
-	return []Mutator{Arith{}, Relational{}, Equality{}, Logical{}, ConstBool{}}
+	return []Mutator{
+		Arith{}, Relational{}, Equality{}, Logical{}, ConstBool{},
+		ConstNum{}, NegateCond{}, IfErr{}, IncDec{}, AssignOp{}, ReturnZero{}, RemoveCall{},
+	}
 }
 
 // IDs returns the IDs of all available mutators.
@@ -66,4 +114,21 @@ func Select(ids []string) ([]Mutator, error) {
 		}
 	}
 	return out, nil
+}
+
+// typeOf returns the type of e, or nil if unknown.
+func (c *Context) typeOf(e ast.Expr) types.Type {
+	if c.Info == nil {
+		return nil
+	}
+	return c.Info.TypeOf(e)
+}
+
+// constValue reports whether e is a constant expression.
+func (c *Context) isConstant(e ast.Expr) bool {
+	if c.Info == nil {
+		return false
+	}
+	tv, ok := c.Info.Types[e]
+	return ok && tv.Value != nil
 }

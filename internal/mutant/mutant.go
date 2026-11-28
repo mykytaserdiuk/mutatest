@@ -35,6 +35,7 @@ type Mutant struct {
 	Before      string // shortened context before the change, e.g. "a < b"
 	After       string // shortened context after the change, e.g. "a <= b"
 	Covered     bool   // executed by the selected tests
+	Ignored     bool   // suppressed by a //mutatest:ignore directive
 }
 
 // Apply returns a copy of src with the mutation applied.
@@ -128,6 +129,7 @@ func generatePackage(res *discover.Result, pkg *discover.Package, opts Options) 
 
 	info := &types.Info{
 		Types: make(map[ast.Expr]types.TypeAndValue),
+		Defs:  make(map[*ast.Ident]types.Object),
 		Uses:  make(map[*ast.Ident]types.Object),
 	}
 	var typeErr error
@@ -139,7 +141,7 @@ func generatePackage(res *discover.Result, pkg *discover.Package, opts Options) 
 			}
 		},
 	}
-	_, _ = conf.Check(pkg.ImportPath, fset, files, info) // errors are collected above
+	tpkg, _ := conf.Check(pkg.ImportPath, fset, files, info) // errors are collected above
 	if typeErr != nil {
 		opts.warnf("type-checking %s: %v (mutations needing type information are skipped)", pkg.ImportPath, typeErr)
 	}
@@ -147,6 +149,10 @@ func generatePackage(res *discover.Result, pkg *discover.Package, opts Options) 
 	var out []Mutant
 	for i, f := range files {
 		if ast.IsGenerated(f) {
+			continue
+		}
+		ig := parseIgnores(fset, f, srcs[i])
+		if ig.file {
 			continue
 		}
 		path := pkg.GoFiles[i]
@@ -163,16 +169,11 @@ func generatePackage(res *discover.Result, pkg *discover.Package, opts Options) 
 			coverKey: pkg.ImportPath + "/" + filepath.Base(path),
 			cov:      opts.Coverage,
 		}
-		ast.Inspect(f, func(n ast.Node) bool {
-			if n == nil {
-				return false
-			}
-			for _, mu := range opts.Mutators {
-				for _, mt := range mu.Mutations(n, info) {
-					out = append(out, fc.newMutant(mu.ID(), mt))
-				}
-			}
-			return true
+		mc := &mutator.Context{Fset: fset, Src: srcs[i], Info: info, Pkg: tpkg}
+		mutator.Walk(f, mc, opts.Mutators, func(mu mutator.Mutator, mt mutator.Mutation) {
+			m := fc.newMutant(mu.ID(), mt)
+			m.Ignored = ig.match(m.Line, m.Mutator)
+			out = append(out, m)
 		})
 	}
 	return out, nil

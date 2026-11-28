@@ -1,0 +1,247 @@
+# mutatest
+
+Mutation testing for Go, built on `go test -overlay`.
+
+`mutatest` changes your code in small ways — `<` becomes `<=`, `+` becomes
+`-`, `true` becomes `false` — and runs your tests against each change. If the
+tests still pass, they would not have caught that bug: the mutant
+**survived**, and you found a gap in your tests.
+
+Mutated files are injected with `go test -overlay`, so **your source tree is
+never modified** — not even temporarily — and dependencies are never touched.
+
+## Example
+
+```
+$ mutatest testdata/calc/calc_test.go
+selected tests: TestAdd, TestBoth, TestEnabled, TestGreeting, TestIsAdult, TestMax, TestSumTo
+discovering packages…
+running baseline tests…
+testing 7 mutants (timeout 10s each)…
+SURVIVED  calc.go:12:7   relational  a > b  →  a >= b
+SURVIVED  calc.go:20:13  relational  age >= 18  →  age > 18
+SURVIVED  calc.go:25:11  logical     a && b  →  a || b
+
+Mutants: 7  killed: 3  survived: 3  timeout: 0  compile error: 0  not covered: 1  skipped: 0
+Mutation score: 50.0 %
+```
+
+`age >= 18 → age > 18` survived: no test checks the boundary `IsAdult(18)`.
+
+## Install
+
+Requires Go 1.26+. The module path is `mutatest`, so build from a checkout:
+
+```bash
+go build -o bin/mutatest ./cmd/mutatest
+```
+
+## Usage
+
+```
+mutatest [flags] [packages | directories | *_test.go files]
+```
+
+| Argument | Meaning |
+|---|---|
+| `./...`, `./pkg/...`, import path | package pattern, like `go test` (default `./...`) |
+| `path/to/dir` | the package in that directory, in whatever module it lives |
+| `path/to/x_test.go` | that package, running **only the Test functions of this file** |
+
+Flags must come **before** the arguments.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-run regexp` | | only run matching tests (with a test file: only matching tests from it) |
+| `-skip regexp` | | skip matching tests |
+| `-tags list` | | build tags for `go list` / `go test` |
+| `-mutators list` | all | comma-separated mutator IDs, see below |
+| `-timeout-factor F` | `5` | per-mutant timeout = baseline duration × F (minimum 10s) |
+| `-workers N` | half the CPUs | mutants tested in parallel |
+| `-json file` | | also write a JSON report; `-json -` prints JSON instead of text |
+| `-threshold P` | | exit with code 3 if the mutation score is below P percent |
+| `-dry-run` | | list the mutants without running them |
+| `-keep` | | keep the temporary mutant files (debugging) |
+| `-v` | | show progress and every mutant, not only survivors |
+| `-C dir` | `.` | directory to resolve arguments against |
+
+Examples:
+
+```bash
+mutatest ./...
+```
+
+```bash
+mutatest -run 'TestParse' ./internal/parser
+```
+
+```bash
+mutatest -v internal/parser/parser_test.go
+```
+
+```bash
+mutatest -dry-run -mutators relational,logical ./...
+```
+
+```bash
+mutatest -workers 8 -json report.json -threshold 80 ./...
+```
+
+Exit codes: `0` success, `1` error (e.g. failing baseline), `2` bad usage,
+`3` mutation score below `-threshold`.
+
+### Ignoring mutants
+
+```go
+x := a + b //mutatest:ignore                   // every mutator on this line
+y := a - b //mutatest:ignore arith,relational  // only these mutators
+//mutatest:ignore equivalent mutant            // on its own line: the next line
+z := a * b
+```
+
+`//mutatest:ignore-file` anywhere in a file skips the whole file. Text after
+the directive that is not a list of mutator IDs is a free-form reason.
+Ignored mutants are reported as `SKIPPED`.
+
+## How it works
+
+1. **Discover** — `go list -deps -test -export` finds the packages, their
+   files, which test binaries link which package, and export data for
+   type-checking.
+2. **Baseline** — the selected tests run once with coverage. They must pass.
+   The coverage profile tells which code these tests actually execute.
+3. **Generate** — every executed location gets mutants (one change each).
+   `go/types` makes sure a mutant still compiles, e.g. `+` on strings is left
+   alone.
+4. **Run** — for each mutant, a mutated copy of the file and an
+   `overlay.json` are written to a temp directory, then
+   `go test -overlay=overlay.json` runs the tests of the affected packages.
+5. **Report** — every mutant gets a status, and the mutation score is
+   computed.
+
+## Mutators
+
+### Available
+
+| ID | Change | Example | Not applied to |
+|---|---|---|---|
+| `arith` | `+`↔`-`, `*`↔`/`, `%`→`*` | `a + b` → `a - b` | non-numeric operands (string `+`), `x * 0` (would become `x / 0`) |
+| `relational` | `<`↔`<=`, `>`↔`>=` | `age >= 18` → `age > 18` | — |
+| `equality` | `==`↔`!=` | `x == 0` → `x != 0` | — |
+| `logical` | `&&`↔`\|\|` | `a && b` → `a \|\| b` | — |
+| `const-bool` | `true`↔`false` | `return true` → `return false` | a local variable that shadows `true`/`false` |
+| `const-num` | `0`→`1`, `n`→`0`, `n`→`n+1` (floats: `x`→`0`) | `qty > 10` → `qty > 11` | `const` declarations, array lengths, `case` values, composite-literal keys, `/ 0` |
+| `negate-cond` | negate `if` / `for` conditions | `if a > 0` → `if !(a > 0)` | constant conditions (`for true`) |
+| `if-err` | disable `if err != nil { … }` | `err != nil` → `false && (err != nil)` | blocks with `else`, non-error types |
+| `incdec` | `++`↔`--` | `i++` → `i--` | — |
+| `assign-op` | `+=`↔`-=`, `*=`↔`/=` | `s += n` → `s -= n` | string `+=`, `x *= 0` |
+| `return-zero` | each returned value → zero value | `return x, err` → `return 0, err` | values already zero, the last use of a local variable, types from other packages that need a name |
+| `remove-call` | disable a call statement | `log.Reset()` → `if false { log.Reset() }` | `panic(…)` |
+
+Rules that keep every mutant compilable:
+
+- constant expressions (e.g. `const n = 1 + 2`) are never mutated, because the
+  result could overflow, divide by zero or break an array length;
+- code is disabled with `if false { … }` / `false && (…)` instead of being
+  deleted, so variables and imports it uses stay referenced.
+
+A mutant that still fails to build is reported as `COMPILE_ERROR` and does
+not count towards the score.
+
+### Planned
+
+Not implemented yet; see the roadmap in [IDEA.md](IDEA.md).
+
+| ID | Change | Example |
+|---|---|---|
+| `unary` | drop a unary operator | `!x` → `x`, `-x` → `x` |
+| `bitwise` | swap bitwise operators | `&` ↔ `\|`, `<<` ↔ `>>` |
+| `const-string` | empty a string literal | `"abc"` → `""` |
+| `branch` | swap loop control | `break` ↔ `continue` |
+
+## Results
+
+| Status | Meaning | Score |
+|---|---|---|
+| `KILLED` | a test failed — good | detected |
+| `TIMEOUT` | tests did not finish (e.g. infinite loop) | detected |
+| `SURVIVED` | all tests passed — **gap in the tests** | not detected |
+| `COMPILE_ERROR` | the mutant did not build | ignored |
+| `NOT_COVERED` | the selected tests never execute this code | ignored |
+| `SKIPPED` | marked with `//mutatest:ignore`, or no test package links this code | ignored |
+
+**Mutation score** = (killed + timeout) / (killed + timeout + survived) × 100 %.
+
+Why these choices:
+
+- `TIMEOUT` counts as detected: the mutation changed behavior so much that
+  the tests no longer finish (typically an infinite loop) — a real bug the
+  test run would expose.
+- `COMPILE_ERROR` is ignored because a mutant that does not build says
+  nothing about your tests.
+- `NOT_COVERED` is ignored because those mutants are never run; they are
+  reported separately so untested code stays visible.
+- `SKIPPED` is ignored because you excluded it on purpose (e.g. an
+  equivalent mutant).
+
+Worked example from `testdata/inventory`: 23 mutants, 13 killed, 0 timeout,
+6 survived, 2 not covered, 2 skipped → 13 / (13 + 0 + 6) = **68.4 %**.
+
+### Mutation score and `-threshold`
+
+The mutation score is the share of tested mutants that your tests detected.
+100 % means every change mutatest made broke at least one test; 60 % means
+four in ten changes went unnoticed. `COMPILE_ERROR`, `NOT_COVERED` and
+`SKIPPED` mutants are left out, so the score only judges code your selected
+tests actually run — check the `not covered` count to see what they miss
+entirely.
+
+Use `-threshold` to turn the score into a pass/fail check, e.g. in CI:
+
+```bash
+mutatest -threshold 75 ./...
+```
+
+If the score is below 75 %, mutatest prints the score and the threshold to
+stderr and exits with code `3` (other failures use `1`). If no mutant was
+tested at all, the score is `n/a` and the threshold does not fail the run.
+In the JSON report the score is `summary.score` (`null` when `n/a`).
+
+## What is never mutated
+
+- your files on disk — mutants only exist in a temp directory and reach the
+  compiler through `-overlay`;
+- dependencies, the standard library, `vendor/` and `replace`d modules;
+- in a `go.work` workspace, modules other than the one you point at;
+- `_test.go` files, generated files (`// Code generated … DO NOT EDIT.`),
+  cgo packages and lines or files marked with `//mutatest:ignore`.
+
+## Limitations
+
+- Equivalent mutants (changes that do not alter behavior, such as
+  `a > b → a >= b` in `Max`) show up as survivors; mark them with
+  `//mutatest:ignore`.
+- Test binaries that use fixed ports or files can collide when mutants run in
+  parallel; use `-workers 1` then.
+- Every mutant re-runs the whole affected test packages (filtering by
+  per-test coverage is planned).
+- Tested on macOS; on non-Unix systems a timeout kills only the `go`
+  process, not the test binaries it started.
+
+See [IDEA.md](IDEA.md) for the design and roadmap.
+
+## Development
+
+```bash
+go vet ./...
+```
+
+```bash
+go test ./...
+```
+
+`go test -short ./...` skips the end-to-end tests, which run the whole
+pipeline on [testdata/calc](testdata/calc) and
+[testdata/inventory](testdata/inventory) — separate modules with
+deliberately weak tests. Contributor and agent guidelines are in
+[CLAUDE.md](CLAUDE.md).

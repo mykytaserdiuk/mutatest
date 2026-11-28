@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync"
 	"time"
 
 	"mutatest/internal/coverage"
@@ -23,6 +25,11 @@ const (
 	minTimeout           = 10 * time.Second
 )
 
+// DefaultWorkers is the number of mutants tested in parallel by default.
+func DefaultWorkers() int {
+	return max(1, runtime.GOMAXPROCS(0)/2)
+}
+
 // Config describes one mutation testing run.
 type Config struct {
 	Dir           string   // directory inside the module to test
@@ -31,10 +38,13 @@ type Config struct {
 	Tags          string   // build tags
 	Mutators      []string // mutator IDs (empty: all)
 	TimeoutFactor float64  // per-mutant timeout = baseline duration × factor
+	Workers       int      // mutants tested in parallel (<= 0: DefaultWorkers)
 	Keep          bool     // keep temporary files
 
-	Logf     func(format string, args ...any)   // progress messages; may be nil
-	OnResult func(i, total int, e report.Entry) // called after each mutant; may be nil
+	Logf func(format string, args ...any) // progress messages; may be nil
+	// OnResult is called after each mutant, in completion order, never
+	// concurrently; done counts the finished mutants. May be nil.
+	OnResult func(done, total int, e report.Entry)
 }
 
 func (c Config) logf(format string, args ...any) {
@@ -54,8 +64,9 @@ func List(ctx context.Context, cfg Config) ([]mutant.Mutant, error) {
 	return s.mutants, nil
 }
 
-// Run tests every mutant and returns one entry per mutant. If ctx is
-// cancelled, the entries collected so far are returned with the error.
+// Run tests every mutant and returns one entry per mutant, in mutant order.
+// If a mutant cannot be run or ctx is cancelled, the entries finished so far
+// are returned together with the error.
 func Run(ctx context.Context, cfg Config) ([]report.Entry, error) {
 	s, err := open(ctx, cfg)
 	if err != nil {
@@ -67,22 +78,15 @@ func Run(ctx context.Context, cfg Config) ([]report.Entry, error) {
 	if factor <= 0 {
 		factor = defaultTimeoutFactor
 	}
+	workers := cfg.Workers
+	if workers <= 0 {
+		workers = DefaultWorkers()
+	}
 	timeout := max(time.Duration(float64(s.base.Duration)*factor), minTimeout)
 	rc := runner.Config{Dir: s.dir, Tags: cfg.Tags, Run: cfg.Run, Skip: cfg.Skip, Timeout: timeout}
-	cfg.logf("testing %d mutants (timeout %s each)…", len(s.mutants), timeout.Round(time.Second))
+	cfg.logf("testing %d mutants with %d workers (timeout %s each)…", len(s.mutants), workers, timeout.Round(time.Second))
 
-	entries := make([]report.Entry, 0, len(s.mutants))
-	for i, m := range s.mutants {
-		e, err := s.test(ctx, rc, m)
-		if err != nil {
-			return entries, err
-		}
-		entries = append(entries, e)
-		if cfg.OnResult != nil {
-			cfg.OnResult(i+1, len(s.mutants), e)
-		}
-	}
-	return entries, nil
+	return s.runAll(ctx, rc, workers)
 }
 
 // session is the state prepared before any mutant runs.
@@ -93,7 +97,7 @@ type session struct {
 	ws      *overlay.Workspace
 	base    *coverage.Baseline
 	mutants []mutant.Mutant
-	sources map[string][]byte // original file contents, read once
+	sources map[string][]byte // original file contents; read-only after open
 }
 
 func open(ctx context.Context, cfg Config) (_ *session, err error) {
@@ -149,6 +153,18 @@ func open(ctx context.Context, cfg Config) (_ *session, err error) {
 	if err != nil {
 		return nil, err
 	}
+
+	// Read every file once up front so workers only read the map.
+	for _, m := range s.mutants {
+		if _, ok := s.sources[m.File]; ok {
+			continue
+		}
+		src, err := os.ReadFile(m.File)
+		if err != nil {
+			return nil, fmt.Errorf("pipeline: %w", err)
+		}
+		s.sources[m.File] = src
+	}
 	return s, nil
 }
 
@@ -162,9 +178,75 @@ func (s *session) close() {
 	}
 }
 
+// runAll tests the mutants with a pool of workers. The first error cancels
+// the remaining work.
+func (s *session) runAll(parent context.Context, rc runner.Config, workers int) ([]report.Entry, error) {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+
+	total := len(s.mutants)
+	results := make([]report.Entry, total)
+	finished := make([]bool, total)
+	var (
+		mu       sync.Mutex
+		firstErr error
+		done     int
+	)
+
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	for range min(workers, max(total, 1)) {
+		wg.Go(func() {
+			for i := range jobs {
+				e, err := s.test(ctx, rc, s.mutants[i])
+				mu.Lock()
+				if err != nil {
+					if firstErr == nil {
+						firstErr = err
+						cancel()
+					}
+				} else {
+					results[i], finished[i] = e, true
+					done++
+					if s.cfg.OnResult != nil {
+						s.cfg.OnResult(done, total, e)
+					}
+				}
+				mu.Unlock()
+			}
+		})
+	}
+
+feed:
+	for i := range total {
+		select {
+		case jobs <- i:
+		case <-ctx.Done():
+			break feed
+		}
+	}
+	close(jobs)
+	wg.Wait()
+
+	entries := make([]report.Entry, 0, total)
+	for i, ok := range finished {
+		if ok {
+			entries = append(entries, results[i])
+		}
+	}
+	if firstErr != nil {
+		return entries, firstErr
+	}
+	return entries, parent.Err()
+}
+
 func (s *session) test(ctx context.Context, rc runner.Config, m mutant.Mutant) (report.Entry, error) {
 	e := report.Entry{Mutant: m}
-	if !m.Covered {
+	switch {
+	case m.Ignored:
+		e.Status = runner.Skipped
+		return e, nil
+	case !m.Covered:
 		e.Status = runner.NotCovered
 		return e, nil
 	}
@@ -174,15 +256,7 @@ func (s *session) test(ctx context.Context, rc runner.Config, m mutant.Mutant) (
 		return e, nil
 	}
 
-	src, ok := s.sources[m.File]
-	if !ok {
-		var err error
-		if src, err = os.ReadFile(m.File); err != nil {
-			return e, fmt.Errorf("pipeline: %w", err)
-		}
-		s.sources[m.File] = src
-	}
-	mutated, err := m.Apply(src)
+	mutated, err := m.Apply(s.sources[m.File])
 	if err != nil {
 		return e, err
 	}

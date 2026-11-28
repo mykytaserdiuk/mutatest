@@ -28,8 +28,19 @@ func TestParseFlags(t *testing.T) {
 	if _, err := parseFlags([]string{"./...", "-run", "X"}, io.Discard); err == nil {
 		t.Error("flags after packages accepted")
 	}
-	if _, err := parseFlags([]string{"-timeout-factor", "0"}, io.Discard); err == nil {
-		t.Error("zero timeout factor accepted")
+	for _, bad := range [][]string{
+		{"-timeout-factor", "0"},
+		{"-workers", "0"},
+		{"-threshold", "101"},
+		{"-threshold", "-1"},
+	} {
+		if _, err := parseFlags(bad, io.Discard); err == nil {
+			t.Errorf("%v accepted", bad)
+		}
+	}
+	if o, err := parseFlags([]string{"-workers", "3", "-threshold", "80", "-json", "out.json"}, io.Discard); err != nil ||
+		o.workers != 3 || o.threshold != 80 || o.jsonPath != "out.json" {
+		t.Errorf("parseFlags = %+v, %v", o, err)
 	}
 }
 

@@ -275,11 +275,12 @@ type Result struct {
 4. Text report + mutation score.
 5. End-to-end test with an example module in `testdata/`.
 
-**v0.2**
+**v0.2 — done**
 - Worker pool (parallelism), JSON report, `-threshold`, `-dry-run`.
 - More mutators (`const-num`, `incdec`, `assign-op`, `negate-cond`,
   `return-zero`, `remove-call`, `if-err`).
 - `//mutatest:ignore`.
+- Positional `*_test.go` files and directories (including other modules).
 
 **v0.3+**
 - `-diff <ref>`: only changed lines (CI/PR mode).
@@ -309,6 +310,23 @@ type Result struct {
 - **Coverage key:** coverprofile entries are matched as
   `<import path>/<file name>`; a mutant is covered if its first byte lies in
   an executed block.
+- **Mutator context (v0.2):** mutators get a `mutator.Context` with source,
+  type info, the `*types.Package` and the ancestor stack (`mutator.Walk`),
+  so they can render replacements from source text and check parents
+  (e.g. `const-num` skips const decls, array lengths, case values).
+- **Disable instead of delete (v0.2):** `remove-call` wraps the statement in
+  `if false { … }`, `if-err` rewrites the condition to `false && (err != nil)`.
+  Deleting code would leave variables/imports unused and fail to compile.
+- **`return-zero` skips** results that are already zero, that hold the last
+  use of a local variable (receivers, parameters and named results excepted),
+  and zero values that would need another package's type name.
+- **Ignore directives (v0.2):** `//mutatest:ignore [ids]` (same line, or the
+  next line when standing alone), `//mutatest:ignore-file`. Ignored mutants
+  are generated but reported as `SKIPPED`, so `-dry-run` still shows them.
+- **Worker pool (v0.2):** sources are read before workers start; `OnResult`
+  is serialized; the first runner error cancels the rest. Results are
+  returned in mutant order regardless of completion order.
+- **Exit codes:** 0 ok, 1 error, 2 usage, 3 below `-threshold`.
 - **Process groups (Unix):** `go test` runs with `Setpgid`; on timeout the
   whole group is killed. Other OSes only kill the `go` process.
 
