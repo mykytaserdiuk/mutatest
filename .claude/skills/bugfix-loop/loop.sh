@@ -126,7 +126,8 @@ current() { git -C "$root" symbolic-ref --quiet --short HEAD || echo "(detached)
 branch() {
 	local name; name=$(loopbranch "${1:-}" "${2:-}")
 	cd "$root"
-	[ -z "$(git status --porcelain)" ] || die "working tree not clean; commit or stash first (owner)"
+	# The owner's untracked .claude/settings.json does not count as dirty.
+	[ -z "$(git status --porcelain | grep -v '^?? .claude/settings.json$')" ] || die "working tree not clean; commit or stash first (owner)"
 	git show-ref --verify --quiet "refs/heads/$name" && die "branch $name already exists"
 	local base=master
 	if [ "$2" -gt 1 ]; then
