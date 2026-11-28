@@ -115,23 +115,43 @@ func less(a, b Mutant) bool {
 // mutators can produce the same file (const-num `return 5 → return 0` and
 // return-zero, const-bool and return-zero on `return true`); identical
 // files behave identically, so they must count only once in the score.
+//
+// Identical bytes are not the only case: a constant return value can be
+// zeroed by different texts (return-zero `return 0` vs const-num
+// `return -0`, `int64(0)`, `(0)`, `0 * time.Second`). For mutations inside a
+// constant return result the key therefore also includes the constant
+// value of the mutated result (see semanticKey).
 type dedup struct {
 	src  []byte
-	seen map[[sha256.Size]byte]int // hash of the mutated file -> index in out
+	seen map[string]int // key -> index in out
 }
 
-func (d *dedup) add(out []Mutant, m Mutant) []Mutant {
+func (d *dedup) add(out []Mutant, m Mutant, semKey string) []Mutant {
 	h := sha256.New()
 	h.Write(d.src[:m.Offset])
 	h.Write([]byte(m.Replacement))
 	h.Write(d.src[m.End:])
-	var key [sha256.Size]byte
-	h.Sum(key[:0])
+	keys := []string{"file:" + hex.EncodeToString(h.Sum(nil))}
+	if semKey != "" {
+		keys = append(keys, semKey)
+	}
 
-	i, ok := d.seen[key]
+	i, ok := -1, false
+	for _, k := range keys {
+		if i, ok = d.seen[k]; ok {
+			break
+		}
+	}
 	if !ok {
-		d.seen[key] = len(out)
+		for _, k := range keys {
+			d.seen[k] = len(out)
+		}
 		return append(out, m)
+	}
+	for _, k := range keys {
+		if _, known := d.seen[k]; !known {
+			d.seen[k] = i
+		}
 	}
 	// Keep the first in report order. The behaviour counts as ignored if
 	// any of the duplicates was ignored: it is the same behaviour.
@@ -202,10 +222,22 @@ func generatePackage(res *discover.Result, pkg *discover.Package, opts Options) 
 		Defs:  make(map[*ast.Ident]types.Object),
 		Uses:  make(map[*ast.Ident]types.Object),
 	}
+	// Only type errors in files that get mutants matter: errors inside a
+	// skipped file (not executed, or not parsable) do not take type
+	// information away from the mutated files, so they are not reported.
+	mutated := make(map[string]bool)
+	for i, f := range files {
+		if !unparsed[f] && !opts.skipFile(pkg, paths[i]) {
+			mutated[paths[i]] = true
+		}
+	}
 	var typeErr error
 	conf := types.Config{
 		Importer: safeImporter{importer.ForCompiler(fset, "gc", res.Lookup(pkg)).(types.ImporterFrom)},
 		Error: func(err error) {
+			if te, ok := err.(types.Error); ok && !mutated[te.Fset.Position(te.Pos).Filename] {
+				return
+			}
 			if typeErr == nil {
 				typeErr = err
 			}
@@ -213,7 +245,7 @@ func generatePackage(res *discover.Result, pkg *discover.Package, opts Options) 
 	}
 	tpkg, _ := conf.Check(pkg.ImportPath, fset, files, info) // errors are collected above
 	if typeErr != nil {
-		opts.warnf("type-checking %s: %v (mutations needing type information are skipped)", pkg.ImportPath, typeErr)
+		opts.warnf("type-checking %s: %v (mutations that need the missing type information are skipped)", pkg.ImportPath, typeErr)
 	}
 
 	var out []Mutant
@@ -240,17 +272,52 @@ func generatePackage(res *discover.Result, pkg *discover.Package, opts Options) 
 			cov:      opts.Coverage,
 		}
 		mc := &mutator.Context{Fset: fset, Src: srcs[i], Info: info, Pkg: tpkg}
-		dd := &dedup{src: srcs[i], seen: make(map[[sha256.Size]byte]int)}
+		dd := &dedup{src: srcs[i], seen: make(map[string]int)}
 		mutator.Walk(f, mc, opts.Mutators, func(mu mutator.Mutator, mt mutator.Mutation) {
 			m := fc.newMutant(mu.ID(), mt)
 			if !m.Covered && !opts.Uncovered {
 				return
 			}
 			m.Ignored = ig.match(m.Line, m.Mutator)
-			out = dd.add(out, m)
+			out = dd.add(out, m, semanticKey(fset, srcs[i], info, tpkg, mc.Stack, mt))
 		})
 	}
 	return out, nil
+}
+
+// semanticKey identifies the behaviour of a mutation inside a constant
+// return result: "ret@<start>:<end>=<value>" with the constant value the
+// result has after the mutation. Two mutations of the same result with the
+// same value are equivalent, whatever their text. It returns "" for every
+// other mutation. stack holds the ancestors of the node that proposed mt.
+func semanticKey(fset *token.FileSet, src []byte, info *types.Info, pkg *types.Package, stack []ast.Node, mt mutator.Mutation) string {
+	if pkg == nil {
+		return ""
+	}
+	ret, _ := mt.Context.(*ast.ReturnStmt) // return-zero passes the statement
+	for i := len(stack) - 1; ret == nil && i >= 0; i-- {
+		ret, _ = stack[i].(*ast.ReturnStmt)
+	}
+	if ret == nil {
+		return ""
+	}
+	for _, res := range ret.Results {
+		if mt.Start < res.Pos() || mt.End > res.End() {
+			continue
+		}
+		if tv, ok := info.Types[res]; !ok || tv.Value == nil {
+			return "" // not a constant result
+		}
+		rs, re := fset.Position(res.Pos()).Offset, fset.Position(res.End()).Offset
+		ms, me := fset.Position(mt.Start).Offset, fset.Position(mt.End).Offset
+		text := string(src[rs:ms]) + mt.Replacement + string(src[me:re])
+		tv, err := types.Eval(fset, pkg, res.Pos(), text)
+		if err != nil || tv.Value == nil {
+			return ""
+		}
+		return fmt.Sprintf("ret@%d:%d=%s", rs, re, tv.Value.ExactString())
+	}
+	return ""
 }
 
 // safeImporter turns a panic of the export data reader into an error. The

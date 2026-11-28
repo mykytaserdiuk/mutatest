@@ -181,9 +181,9 @@ Ignored mutants are reported as `SKIPPED`.
 | `relational` | `<`↔`<=`, `>`↔`>=` | `age >= 18` → `age > 18` | — |
 | `equality` | `==`↔`!=` | `x == 0` → `x != 0` | — |
 | `logical` | `&&`↔`\|\|` | `a && b` → `a \|\| b` | — |
-| `const-bool` | `true`↔`false` | `return true` → `return false` | a local variable that shadows `true`/`false` |
+| `const-bool` | `true`↔`false` | `return true` → `return false` | a local variable that shadows `true`/`false`, operands of `==` / `!=` (that is `equality`) |
 | `const-num` | `0`→`1`, `n`→`0`, `n`→`n+1` (floats: `x`→`0`) | `qty > 10` → `qty > 11` | `const` declarations, array lengths, `case` values, composite-literal keys, `/ 0` |
-| `negate-cond` | negate `if` / `for` conditions | `if a > 0` → `if !(a > 0)` | constant conditions (`for true`), `==` / `!=` conditions (that is `equality`) |
+| `negate-cond` | negate `if` / `for` conditions | `if a > 0` → `if !(a > 0)` | constant conditions (`for true`), `==` / `!=` conditions, also negated (that is `equality`) |
 | `if-err` | disable `if err != nil { … }` | `err != nil` → `false && (err != nil)` | blocks with `else`, non-error types |
 | `incdec` | `++`↔`--` | `i++` → `i--` | — |
 | `assign-op` | `+=`↔`-=`, `*=`↔`/=` | `s += n` → `s -= n` | string `+=`, `x *= 0` |
@@ -198,8 +198,10 @@ Rules that keep every mutant compilable:
   deleted, so variables and imports it uses stay referenced.
 
 Mutants that would produce the same file (e.g. `const-num` and
-`return-zero` both turning `return 5` into `return 0`) are kept only once,
-so one behaviour change never counts twice in the score. If one of them is
+`return-zero` both turning `return 5` into `return 0`), or that give a
+constant return value the same new value (`return 0` vs `return -0`,
+`int64(0)`, `0 * time.Second`), are kept only once, so one behaviour change
+never counts twice in the score. If one of them is
 ignored with `//mutatest:ignore`, the kept one is ignored too.
 
 A mutant that still fails to build is reported as `COMPILE_ERROR` and does
@@ -207,7 +209,8 @@ not count towards the score.
 
 ### Planned
 
-Not implemented yet; see the roadmap in [IDEA.md](IDEA.md).
+Not implemented yet; see [TODO.md](TODO.md) (v0.4, item 8) and the roadmap in
+[IDEA.md](IDEA.md) §9.
 
 | ID | Change | Example |
 |---|---|---|

@@ -22,8 +22,10 @@ the tests notice.
 - Expectation: the tests turn **red** (mutant "killed"). If they stay
   **green**, the mutant "survived" → a gap in the tests.
 
-The result is a report with a **mutation score** = `killed / (killed + survived)`
-and a list of surviving mutants (file, line, diff).
+The result is a report with a **mutation score** =
+`(killed + timeout) / (killed + timeout + survived)` and a list of surviving
+mutants (`file:line:col`, mutator, `before → after`; no full diff).
+Compile errors are listed too.
 
 ## 2. Why `-overlay`? (unique selling point)
 
@@ -53,8 +55,11 @@ Benefits:
 
 Known limitations of `-overlay` (must be documented/handled):
 - `go.mod`/`go.sum` cannot be overlaid in a meaningful way (we don't need that).
-- cgo files and `//go:embed` targets are only partially supported → do **not
-  mutate** such files for now.
+- cgo and `//go:embed` are only partially supported by `-overlay`.
+  Implemented: packages with cgo files are skipped as a whole
+  (`mutant.generatePackage`). `//go:embed` is **not handled**: files with
+  embed directives are mutated like any other file (the embedded targets
+  are never overlaid).
 - Paths in the overlay must be **absolute**.
 
 ## 3. Flow (pipeline)
@@ -63,10 +68,11 @@ Known limitations of `-overlay` (must be documented/handled):
  Input: packages + -run regex + flags
         │
         ▼
- (1) Discovery      go list -deps -test -json <pkgs>
+ (1) Discovery      go list -e -json -deps -test -export <pkgs>
         │           → packages, files (GoFiles), import path ↔ absolute path
         ▼
- (2) Baseline       go test -run <re> -count=1 -coverpkg=<module>/... -coverprofile=c.out <pkgs>
+ (2) Baseline       go test -json -count=1 -timeout=<d> -covermode=set -coverpkg=<module>/...
+        │             -coverprofile=<tmp> [-tags] [-run] [-skip] <pkgs>
         │           → tests must be GREEN (otherwise abort)
         │           → measure duration (for timeouts)
         │           → coverprofile = which blocks/lines were executed
@@ -76,14 +82,16 @@ Known limitations of `-overlay` (must be documented/handled):
         │           apply mutators → list of mutants (file, position, old→new)
         ▼
  (4) Execution      per mutant (parallel, N workers):
-        │             - write mutated file to $TMP/mutatest/<id>/file.go
-        │             - write overlay.json
-        │             - go test -overlay=overlay.json -run <re> -count=1 -failfast <affected pkgs>
+        │             - write mutated file to $TMPDIR/mutatest-XXXX/<id>/<base name>
+        │             - write overlay.json next to it
+        │             - go test -json -count=1 -failfast -vet=off -timeout=<d>
+        │               -overlay=overlay.json [-tags] [-run] [-skip] <affected pkgs>
         │             - timeout = -timeout, or factor × test time of the affected pkgs (min 5s)
         ▼
  (5) Evaluation     exit code / output → status
         ▼
- (6) Report         text (console), JSON (machines/CI), optional diff per survivor
+ (6) Report         text (console), JSON (machines/CI); per mutant before → after
+                    (a full diff per survivor is not implemented, see the HTML report idea)
 ```
 
 ### 3.1 Which files are executed?
@@ -100,8 +108,10 @@ Combine two sources:
    `NOT_COVERED`, never run).
 
 Excluded: `_test.go`, generated files (`// Code generated … DO NOT EDIT.`),
-files outside the main module (dependencies, `vendor/`, stdlib), cgo files,
-files with a `//mutatest:ignore` directive.
+files outside the main module (dependencies, `vendor/`, stdlib), packages
+with cgo files, files with `//mutatest:ignore-file`. Lines with
+`//mutatest:ignore` still get mutants, but they are reported as `SKIPPED`
+and never run (`internal/mutant/ignore.go`).
 
 ### 3.2 Which tests/packages run per mutant?
 
@@ -120,28 +130,33 @@ Each mutator has a stable ID (for config/filters/report).
 | `equality` | `==`↔`!=` | |
 | `logical` | `&&`↔`\|\|` | |
 | `negate-cond` | `if c` → `if !(c)` | not for `==`/`!=` conditions (same as `equality`) |
-| `unary` | `!x`→`x`, `-x`→`x` | |
 | `incdec` | `i++`↔`i--` | |
 | `assign-op` | `+=`↔`-=`, `*=`↔`/=` | |
-| `bitwise` | `&`↔`\|`, `<<`↔`>>`, `^` | |
 | `const-num` | `0`→`1`, `n`→`n+1`, `n`→`0` | |
-| `const-bool` | `true`↔`false` | |
-| `const-string` | `"abc"`→`""` | |
+| `const-bool` | `true`↔`false` | not as operand of `==`/`!=` (same as `equality`) |
 | `return-zero` | `return x, err` → `return <zero>, err` | zero value via `go/types` |
-| `remove-call` | remove `doSomething()` (statement) | only expression statements whose result is unused |
-| `branch` | `break`↔`continue` | |
-| `if-err` | remove `if err != nil { return … }` | often important in Go |
+| `remove-call` | disable a call statement: `f()` → `if false { f() }` | not `panic(…)` |
+| `if-err` | disable `if err != nil { … }` (no `else`): `false && (err != nil)` | often important in Go |
+
+These are exactly the 12 mutators of `mutator.All()`. Planned, not
+implemented (TODO.md v0.4 #8): `unary` (`!x`→`x`, `-x`→`x`), `bitwise`
+(`&`↔`|`, `<<`↔`>>`), `const-string` (`"abc"`→`""`), `branch`
+(`break`↔`continue`).
 
 Rules:
 - **One mutant = exactly one change.**
 - Mutations are applied **at byte level using token offsets** (from
   `token.FileSet`), not by re-printing the whole AST → formatting, comments and
   line numbers stay stable (important for the report and error output).
-- Before running, check with `go/types` that the mutation type-checks. Avoid
-  generating non-compiling mutants in the first place; if one slips through →
-  status `COMPILE_ERROR` (not counted in the score).
-- Unused variables/imports after `remove-call` etc. → avoid compile errors
-  (e.g. insert `_ = x`) or skip the mutator.
+- Only the **original** package is type-checked; mutators use that type
+  information to propose only mutations that compile (e.g. no `-` on
+  strings). The mutated file is not type-checked again before running; if a
+  non-compiling mutant slips through → status `COMPILE_ERROR` (not counted
+  in the score).
+- Unused variables/imports: code is **disabled instead of deleted**
+  (`if false { … }`, `false && (…)`, see §10), so everything it uses stays
+  referenced; `return-zero` skips a result that contains the last use of a
+  local variable.
 
 ## 5. Result status
 
@@ -152,7 +167,7 @@ Rules:
 | `SURVIVED` | tests green → **test gap** | counts as survived |
 | `COMPILE_ERROR` | mutant does not build | ignored |
 | `NOT_COVERED` | code not executed by the selected tests (only generated with `-uncovered`) | ignored (reported separately) |
-| `SKIPPED` | excluded via filter/ignore | ignored |
+| `SKIPPED` | marked with `//mutatest:ignore`, or no test package links the code | ignored |
 
 Distinguishing test failures from compile errors: use `go test -json`
 (build errors show up as `[build failed]` / `setup failed` or as
@@ -191,9 +206,10 @@ mutatest [flags] [packages | directories | *_test.go files]
   -v                  verbose output
 ```
 
-Planned, not implemented (see TODO.md): `-diff ref` (only lines changed
-relative to a git ref, CI mode), `-files glob` (only mutate matching
-files), `-exclude-mutators list`.
+Planned, not implemented: `-diff ref` (only lines changed relative to a
+git ref, CI mode; TODO.md v0.4 #2). Further ideas, not scheduled in
+TODO.md: `-files glob` (only mutate matching files), `-exclude-mutators
+list`.
 
 Example:
 
@@ -201,14 +217,15 @@ Example:
 mutatest -run 'TestCalc' ./internal/calc/...
 ```
 
-Output (sketch):
+Output (shape; without `-v` only `SURVIVED` mutants are listed, with `-v`
+all of them):
 
 ```
 SURVIVED  internal/calc/calc.go:42:9   relational  a < b  →  a <= b
-KILLED    internal/calc/calc.go:17:12  arith       x + y  →  x - y
-...
-Mutants: 57  killed: 49  survived: 6  timeout: 1  compile: 1  not covered: 0
-Mutation score: 89.3 %
+SURVIVED  internal/calc/calc.go:51:7   logical     a && b  →  a || b
+
+Mutants: 57  killed: 49  survived: 2  timeout: 1  compile error: 1  not covered: 0  skipped: 4
+Mutation score: 96.2 %
 ```
 
 ## 7. Architecture (Go packages)
@@ -218,7 +235,7 @@ cmd/mutatest/         main only: calls cli.Main
 internal/cli/         flag parsing, signal handling, output
 internal/pipeline/    orchestration: discover → baseline → generate → run (List / Run)
 internal/discover/    run go list -json, build package/file graph, pick the main module
-internal/coverage/    baseline run, parse coverprofile (golang.org/x/tools/cover)
+internal/coverage/    baseline run, parse coverprofile (own parser, no dependency)
 internal/mutator/     Mutator interface + one file per mutator family
 internal/mutant/      generate mutants (AST + types), apply byte patch, IDs
 internal/overlay/     temp directory, write mutated file + overlay.json, cleanup
@@ -229,36 +246,46 @@ internal/testlog/     write per-test log files for -log-out
 testdata/             example modules for end-to-end tests
 ```
 
-Core interfaces (draft):
+Core types (as implemented; source of truth is the code):
 
 ```go
+// internal/mutator
 type Mutator interface {
     ID() string
-    // Mutations returns all possible mutations for a node.
-    Mutations(n ast.Node, info *types.Info) []Mutation
+    // Mutations returns the mutations proposed for node n. c carries the
+    // source, type information, package and ancestor stack.
+    Mutations(n ast.Node, c *Context) []Mutation
 }
 
 type Mutation struct {
     Start, End  token.Pos // range to replace
     Replacement string
-    Description string    // e.g. "a < b → a <= b"
+    Context     ast.Node  // node shown as before/after in reports (optional)
 }
 
+// internal/mutant
 type Mutant struct {
-    ID        string // stable: hash(file, offset, mutator, replacement)
-    File      string // absolute path
-    Pkg       string // import path
-    Mutator   string
-    Line, Col int
-    Original  string
-    Mutated   string
+    ID          string // stable: hash(rel file, offset, end, mutator, replacement)
+    File        string // absolute path
+    RelFile     string // relative to the module root
+    Pkg         string // import path
+    Mutator     string
+    Line, Col   int
+    Offset, End int    // byte range replaced in the original file
+    Original    string
+    Replacement string
+    Before      string // shortened context, e.g. "a < b"
+    After       string // e.g. "a <= b"
+    Covered     bool   // executed by the selected tests
+    Ignored     bool   // //mutatest:ignore
 }
 
-type Result struct {
-    Mutant   Mutant
-    Status   Status
+// internal/report (one result per mutant; test output only via -log-out)
+type Entry struct {
+    Mutant   mutant.Mutant
+    Status   runner.Status
     Duration time.Duration
-    Output   string // truncated test output (for debugging)
+    LogDir   string
 }
 ```
 
@@ -309,7 +336,9 @@ type Result struct {
 - `-diff <ref>`: only changed lines (CI/PR mode).
 - Per-test coverage → run only the relevant tests per mutant.
 - Incremental mode: cache results (hash of file + tests).
-- HTML report, config file (`.mutatest.yaml`).
+- HTML report, config file (preferably `.mutatest.json`, TODO.md v0.4 #7).
+- Remaining mutators: `unary`, `bitwise`, `const-string`, `branch`
+  (TODO.md v0.4 #8).
 
 ## 10. Decisions (implementation log)
 
@@ -368,8 +397,14 @@ type Result struct {
   mutated file content is identical (SHA-256 of the result) are kept once:
   the first in report order (file, offset, mutator, replacement) wins; the
   kept one is ignored if any duplicate was ignored (same behaviour).
-  `negate-cond` skips `==`/`!=` conditions, because `!(a == b)` behaves like
-  `equality`'s `a != b` but is a different file.
+  `negate-cond` skips `==`/`!=` conditions (also `!(a == b)`, `!!(a != b)`),
+  because negating them behaves like `equality` but is a different file;
+  `const-bool` skips operands of `==`/`!=` (`x == true → x == false` ≡
+  `x != true`). Mutations inside a **constant** return result additionally
+  get a semantic key: the constant value of the mutated result, computed
+  with `types.Eval` (`return 0` vs `return -0`, `int64(0)`, `(0)`,
+  `0 * time.Second` are one behaviour). Non-constant results are compared
+  by bytes only.
 - **Unparsable files (after v0.3):** mutatest analyses source with the
   `go/parser`/`go/types` of its own build, which can be older than the
   module's Go version. A file it cannot parse is never mutated and never

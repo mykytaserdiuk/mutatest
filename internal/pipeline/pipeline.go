@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"go/version"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -180,7 +181,7 @@ func open(ctx context.Context, cfg Config) (_ *session, err error) {
 	if err != nil {
 		return nil, err
 	}
-	if w := toolchainWarning(res.GoVersion, runtime.Version()); w != "" {
+	if w := toolchainWarning(goToolchain(ctx, dir), res.GoVersion, runtime.Version()); w != "" {
 		cfg.logf("warning: %s", w)
 	}
 
@@ -394,15 +395,40 @@ timeout:  test %s, kill %s
 	return nil
 }
 
-// toolchainWarning explains that mutatest analyses source code with the
-// go/parser and go/types compiled into its own binary. If the module needs a
-// newer Go version (moduleGo, from its go directive) than the one mutatest
-// was built with, newer syntax cannot be parsed and such files are skipped.
-func toolchainWarning(moduleGo, built string) string {
-	need := "go" + moduleGo
-	if moduleGo == "" || !version.IsValid(need) || !version.IsValid(built) || version.Compare(need, built) <= 0 {
+// goToolchain returns the version of the Go toolchain the go command really
+// uses in dir (`go env GOVERSION`, after GOTOOLCHAIN switching, e.g. because
+// of a go or toolchain line in go.mod), or "" if it cannot be determined.
+func goToolchain(ctx context.Context, dir string) string {
+	cmd := exec.CommandContext(ctx, "go", "env", "GOVERSION")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
 		return ""
 	}
-	return fmt.Sprintf("the module needs %s but mutatest was built with %s; files using newer syntax are not mutated "+
-		"(rebuild: GOTOOLCHAIN=%s go build -o bin/mutatest ./cmd/mutatest)", need, built, need)
+	return strings.TrimSpace(string(out))
+}
+
+// toolchainWarning explains that mutatest analyses source code with the
+// go/parser, go/types and export data reader compiled into its own binary
+// (built). If the toolchain that runs go list / go test (toolchain, from
+// goToolchain) or, if that is unknown, the module's go directive (moduleGo)
+// is a newer Go release, newer syntax cannot be parsed and newer export data
+// cannot be read: files and type information get lost. Patch releases do
+// not change either, so only the language versions are compared.
+func toolchainWarning(toolchain, moduleGo, built string) string {
+	need := toolchain
+	if !version.IsValid(need) {
+		need = "go" + moduleGo
+	}
+	if !version.IsValid(need) || !version.IsValid(built) || version.Compare(version.Lang(need), version.Lang(built)) <= 0 {
+		return ""
+	}
+	// GOTOOLCHAIN needs a release name: "go1.27" is a language version, the
+	// first release of it is "go1.27.0".
+	hint := need
+	if version.Lang(hint) == hint {
+		hint += ".0"
+	}
+	return fmt.Sprintf("Go commands run with %s but mutatest was built with %s; files with newer syntax are not mutated "+
+		"and type information may be missing (rebuild: GOTOOLCHAIN=%s go build -o bin/mutatest ./cmd/mutatest)", need, built, hint)
 }

@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"crypto/sha256"
+	"go/version"
 	"io/fs"
 	"maps"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"mutatest/internal/coverage"
+	"mutatest/internal/report"
 	"mutatest/internal/runner"
 	"mutatest/internal/testlog"
 )
@@ -51,25 +53,39 @@ func TestTimeoutPolicy(t *testing.T) {
 
 func TestToolchainWarning(t *testing.T) {
 	tests := []struct {
-		module, built string
-		warn          bool
+		toolchain, module, built string
+		hint                     string // expected GOTOOLCHAIN value; "" = no warning
 	}{
-		{"1.27.4", "go1.26.5", true},
-		{"1.27", "go1.26.5", true},
-		{"1.26", "go1.26.5", false},
-		{"1.26.5", "go1.26.5", false},
-		{"1.21", "go1.26.5", false},
-		{"", "go1.26.5", false},
-		{"1.27.4", "devel go1.27-abc", false}, // unknown build version: no guess
+		{"go1.27.4", "1.27.4", "go1.26.5", "go1.27.4"},
+		{"go1.27.4", "1.26.0", "go1.26.5", "go1.27.4"}, // toolchain line / GOTOOLCHAIN newer than the go directive
+		{"", "1.27.4", "go1.26.5", "go1.27.4"},         // go env failed: fall back to the go directive
+		{"", "1.27", "go1.26.5", "go1.27.0"},           // a language version is not a valid GOTOOLCHAIN
+		{"go1.26.9", "1.26.9", "go1.26.5", ""},         // patch releases do not matter
+		{"go1.26.5", "1.26", "go1.26.5", ""},
+		{"go1.21.0", "1.21", "go1.26.5", ""},
+		{"", "", "go1.26.5", ""},
+		{"go1.27.4", "1.27.4", "devel go1.27-abc", ""}, // unknown build version: no guess
+		{"devel go1.28-abc", "1.27.4", "go1.26.5", "go1.27.4"},
 	}
 	for _, tt := range tests {
-		got := toolchainWarning(tt.module, tt.built)
-		if (got != "") != tt.warn {
-			t.Errorf("toolchainWarning(%q, %q) = %q, want warning %v", tt.module, tt.built, got, tt.warn)
+		got := toolchainWarning(tt.toolchain, tt.module, tt.built)
+		if (got != "") != (tt.hint != "") {
+			t.Errorf("toolchainWarning(%q, %q, %q) = %q, want warning %v", tt.toolchain, tt.module, tt.built, got, tt.hint != "")
 		}
-		if tt.warn && !strings.Contains(got, "GOTOOLCHAIN=go"+tt.module) {
-			t.Errorf("warning lacks rebuild hint: %q", got)
+		if tt.hint != "" && !strings.Contains(got, "GOTOOLCHAIN="+tt.hint+" ") {
+			t.Errorf("toolchainWarning(%q, %q, %q): rebuild hint is not GOTOOLCHAIN=%s: %q", tt.toolchain, tt.module, tt.built, tt.hint, got)
 		}
+	}
+}
+
+// goToolchain must report the toolchain the go command really uses.
+func TestGoToolchain(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go env")
+	}
+	got := goToolchain(context.Background(), calcDir(t))
+	if !version.IsValid(got) && !strings.HasPrefix(got, "devel") {
+		t.Errorf("goToolchain = %q, want a Go version", got)
 	}
 }
 
@@ -166,6 +182,7 @@ func TestRun(t *testing.T) {
 		t.Errorf("outcomes:\n got  %v\n want %v", got, want)
 	}
 
+	assertNoDuplicates(t, entries)
 	if after := hashTree(t, dir); !maps.Equal(before, after) {
 		t.Errorf("source tree was modified during the run")
 	}
@@ -231,6 +248,7 @@ func TestRunV02(t *testing.T) {
 		t.Errorf("got %d entries, want %d (duplicate keys?)", len(entries), len(want))
 	}
 
+	assertNoDuplicates(t, entries)
 	if after := hashTree(t, dir); !maps.Equal(before, after) {
 		t.Errorf("source tree was modified during the run")
 	}
@@ -260,6 +278,29 @@ func TestList(t *testing.T) {
 		if want := map[bool]int{false: 0, true: 1}[uncovered]; len(ms) != want || (want == 1 && ms[0].Covered) {
 			t.Errorf("Uncovered=%v: mutants = %+v, want %d not covered", uncovered, ms, want)
 		}
+	}
+}
+
+// assertNoDuplicates fails if two mutants produce the same mutated file
+// (B1 in TODO.md): one behaviour change must count only once.
+func assertNoDuplicates(t *testing.T, entries []report.Entry) {
+	t.Helper()
+	seen := make(map[[32]byte]string)
+	for _, e := range entries {
+		m := e.Mutant
+		src, err := os.ReadFile(m.File)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := m.Apply(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(append([]byte(m.File+"\x00"), out...))
+		if prev, ok := seen[sum]; ok {
+			t.Errorf("mutants %s and %s produce the same file", prev, m.ID)
+		}
+		seen[sum] = m.ID
 	}
 }
 

@@ -24,7 +24,7 @@ func (NegateCond) Mutations(n ast.Node, c *Context) []Mutation {
 	if cond == nil || c.isConstant(cond) {
 		return nil
 	}
-	if be, ok := ast.Unparen(cond).(*ast.BinaryExpr); ok && (be.Op == token.EQL || be.Op == token.NEQ) {
+	if isComparison(cond) {
 		return nil
 	}
 	return []Mutation{{
@@ -33,6 +33,23 @@ func (NegateCond) Mutations(n ast.Node, c *Context) []Mutation {
 		Replacement: "!(" + c.Text(cond) + ")",
 		Context:     cond,
 	}}
+}
+
+// isComparison reports whether e is an == or != comparison, possibly in
+// parentheses and behind any number of `!`. Negating it is the same as what
+// the equality mutator does: !(a == b) ≡ a != b, and !(!(a == b)) ≡
+// !(a != b) ≡ a == b.
+func isComparison(e ast.Expr) bool {
+	for {
+		e = ast.Unparen(e)
+		u, ok := e.(*ast.UnaryExpr)
+		if !ok || u.Op != token.NOT {
+			break
+		}
+		e = u.X
+	}
+	be, ok := e.(*ast.BinaryExpr)
+	return ok && (be.Op == token.EQL || be.Op == token.NEQ)
 }
 
 // IfErr disables `if err != nil { … }` blocks (without else), simulating

@@ -185,3 +185,111 @@ func TestGenerateRemovesDuplicates(t *testing.T) {
 		t.Errorf("mutants:\n got  %q\n want %q", got, want)
 	}
 }
+
+// A type error inside a file that gets no mutants (not executed, or not
+// parsable) must not produce a warning; one in a mutated file must (B15).
+func TestGenerateTypeErrorsOnlyFromMutatedFiles(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, src string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	ok := write("ok.go", "package p\n\nfunc Add(a, b int) int {\n\treturn a + b\n}\n")
+	// Parse error (stray brace) plus a type error in the partial AST.
+	gen := write("gen.go", "package p\n\nfunc Broken() int {\n\treturn undefinedName\n}\n}\n")
+	// Parses, but has a type error; executed or not depending on the case.
+	typo := write("typo.go", "package p\n\nfunc Typo() int {\n\treturn alsoUndefined\n}\n")
+	pkg := &discover.Package{ImportPath: "example.com/p", Name: "p", Dir: dir, GoFiles: []string{gen, ok, typo}}
+	res := &discover.Result{ModulePath: "example.com/p", ModuleDir: dir, Packages: map[string]*discover.Package{pkg.ImportPath: pkg}}
+	arith, _ := mutator.Select([]string{"arith"})
+
+	tests := []struct {
+		name, profile string
+		wantWarning   bool
+	}{
+		{"errors only in skipped files", "mode: set\nexample.com/p/ok.go:3.25,5.2 1 1\n", false},
+		{"error in a mutated file", "mode: set\nexample.com/p/ok.go:3.25,5.2 1 1\nexample.com/p/typo.go:3.18,5.2 1 1\n", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cov, err := coverage.Parse(strings.NewReader(tt.profile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var warnings []string
+			ms, err := Generate(res, Options{
+				Mutators: arith,
+				Coverage: cov,
+				Warnf:    func(format string, args ...any) { warnings = append(warnings, fmt.Sprintf(format, args...)) },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(ms) != 1 || ms[0].Before != "a + b" {
+				t.Errorf("mutants = %+v, want only a + b", ms)
+			}
+			joined := strings.Join(warnings, "\n")
+			if got := strings.Contains(joined, "type-checking"); got != tt.wantWarning {
+				t.Errorf("type-checking warning = %v, want %v; warnings: %q", got, tt.wantWarning, warnings)
+			}
+			if strings.Contains(joined, "undefinedName") {
+				t.Errorf("warning about the skipped unparsable file: %q", warnings)
+			}
+		})
+	}
+}
+
+// Different texts that zero the same constant return value are one
+// behaviour (B1 verification): return-zero `return 0` vs const-num
+// `return -0`, `int64(0)`, `(0)`, `0 * second`. Non-constant results are
+// not merged.
+func TestGenerateMergesEqualConstantResults(t *testing.T) {
+	dir := t.TempDir()
+	src := `package p
+
+const second = 1000
+
+func Neg() int { return -1 }
+
+func Conv() int64 { return int64(5) }
+
+func Paren() int { return (5) }
+
+func Mul() int { return 5 * second }
+
+func Var(x int) int { return 5 + x }
+`
+	path := filepath.Join(dir, "p.go")
+	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pkg := &discover.Package{ImportPath: "example.com/p", Name: "p", Dir: dir, GoFiles: []string{path}}
+	res := &discover.Result{ModulePath: "example.com/p", ModuleDir: dir, Packages: map[string]*discover.Package{pkg.ImportPath: pkg}}
+	muts, _ := mutator.Select([]string{"const-num", "return-zero"})
+	ms, err := Generate(res, Options{Mutators: muts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	perFunc := make(map[string][]string)
+	for _, m := range ms {
+		fn := map[int]string{5: "Neg", 7: "Conv", 9: "Paren", 11: "Mul", 13: "Var"}[m.Line]
+		perFunc[fn] = append(perFunc[fn], m.Mutator+" "+m.After)
+	}
+	want := map[string][]string{
+		// The first mutant in report order is kept (lower offset, then
+		// mutator name), so sometimes return-zero, sometimes const-num.
+		"Neg":   {"return-zero return 0", "const-num -2"},
+		"Conv":  {"return-zero return 0", "const-num int64(6)"},
+		"Paren": {"return-zero return 0", "const-num (6)"},
+		"Mul":   {"const-num 0 * second", "const-num 6 * second"},
+		"Var":   {"const-num 0 + x", "const-num 6 + x", "return-zero return 0"}, // not constant: all distinct
+	}
+	for fn, w := range want {
+		if !slices.Equal(perFunc[fn], w) {
+			t.Errorf("%s: mutants = %q, want %q", fn, perFunc[fn], w)
+		}
+	}
+}

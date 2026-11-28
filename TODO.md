@@ -74,6 +74,66 @@ B-numbers are never reused, so references elsewhere stay valid.
   only a tiny unit file is checked); check `if (a == b)`, `if !(a == b)`
   and `for a != b` produce no `negate-cond`. Known side effects are
   tracked separately in B12 and B13.
+- **Verification (2026-11-28, separate agent): FIX NOT WORKING (partly).**
+  Byte-level dedup works: a throwaway checker in a scratch copy
+  (`mutant.Generate` with all mutators + `Uncovered`, apply each mutant,
+  SHA-256 of the result) finds 0 byte-identical duplicates in
+  `./internal/...` (1136 mutants), `testdata/calc` (25) and
+  `testdata/inventory` (20); merging `Ignored` across duplicates works.
+  **What is wrong with the fix:** the same B1 pairs still count twice when
+  the source text differs slightly. Wrong assumption: "same behaviour ⇒
+  same file" only holds for a bare literal result. `dedup.add` only hashes
+  bytes (`internal/mutant/mutant.go:123-127`), and the negate-cond skip
+  only matches a bare `==`/`!=` (`internal/mutator/conditions.go:27`).
+  Still two mutants each (expected: one):
+  - `if !(a == b)` → negate-cond `!(!(a == b))` + equality `!(a != b)`,
+    both ≡ `a == b` (To verify wrongly claims no negate-cond here);
+  - `return -1` → return-zero `return 0` + const-num `return -0`;
+  - `return int64(5)` → `return 0` + `int64(0)`;
+  - `return (5)` → `return 0` + `(0)`;
+  - `return 5 * time.Second` → `return 0` + `0 * time.Second`
+    (const-num replaces only the literal, `constnum.go:31,44`; return-zero
+    the whole result, `returnzero.go:36`);
+  - same class, other pair: `if x == true` → equality `x != true` +
+    const-bool `x == false`.
+  No clear remaining case in the real targets, only in these probes.
+  Weaknesses of To verify: `-dry-run -json -` prints text with shortened
+  before/after, so the hash check cannot be done from it; only byte
+  identity was checked; negative, converted, parenthesised and compound
+  return values were not covered. The E2E "no duplicates" assertion is
+  still missing (`pipeline_test.go:231` only checks the key count).
+  Fix idea: dedupe on a normalised form (or skip const-num `→ 0` when
+  return-zero covers the same return value); let negate-cond also skip
+  `!(a == b)` / `!(a != b)`; add the E2E assertion.
+- **Done (second fix, after the verification):**
+  - `negate-cond` skips any `==`/`!=` comparison behind parentheses and any
+    number of `!` (`isComparison`, `internal/mutator/conditions.go`).
+  - `const-bool` skips operands of `==`/`!=` (`operandOfComparison`,
+    `internal/mutator/constbool.go`): `x == true → x == false` ≡ equality's
+    `x != true`.
+  - Semantic key for constant return results (`semanticKey`,
+    `internal/mutant/mutant.go`): for a mutation inside a return result
+    whose original value is constant, the mutated result text is evaluated
+    with `types.Eval`; key = result range + new constant value. `dedup.add`
+    merges a mutant if its file hash **or** its semantic key is known.
+    Covers `return -1`, `int64(5)`, `(5)`, `5 * c` vs return-zero.
+  - Tests: `TestGenerateMergesEqualConstantResults` (all probes of the
+    verification + a non-constant `5 + x` that must stay 3 mutants),
+    negate-cond cases `!(a == b)`, `!(!(a != b))`, `!ok` (still mutated),
+    const-bool cases `x == (true)` (no mutant), `x && true` (mutated).
+  - E2E: `assertNoDuplicates` in `TestRun` and `TestRunV02` applies every
+    mutant and fails on two identical files.
+  - `-dry-run ./internal/...`: 1004 mutants, no crash.
+- **To verify (second fix):** rerun the verifier's probes from above
+  against the real binary; additionally: constant results with typed
+  named constants (`return time.Second`), string constants (`return "a"`
+  vs a future `const-string`), results inside func literals in a return,
+  multiple results (`return 5, nil`), and that non-constant results
+  (`return 5 + x`) are never merged. Check that `types.Eval` cannot panic
+  on unusual expressions (it returns errors) and that the kept mutant is
+  stable in report order. Byte-level checks from the first verification
+  still apply. Known side effects remain in B12/B13 (B13's
+  `!(a < b)` example is still hypothetical).
 
 ### B2. Equivalent mutants are reported (and locked in) as test gaps
 - **Problem:** some mutants cannot be detected by any test, but are
@@ -96,6 +156,7 @@ B-numbers are never reused, so references elsewhere stay valid.
   `.git/reverted-fixes-2026-11-28.patch`. Still open: `i := 1 → i := 0`
   in `SumTo` cannot be marked per line/mutator without also hiding the
   non-equivalent `i := 1 → i := 2`.
+- **Check (2026-11-28, separate agent):** still present. `testdata/calc/calc.go:12` has no ignore; `pipeline_test.go:158` still expects `SURVIVED` with the false comment. `i := 1 → i := 0` (calc.go:31) is only reported, not locked in (`TestRun` does not select `const-num`).
 
 ### B3. `KILLED` / `TIMEOUT` without evidence that a test detected the mutant
 - **Problem:** the classification treats every failure as detection.
@@ -111,6 +172,7 @@ B-numbers are never reused, so references elsewhere stay valid.
   without any test or build evidence. Keep `Killed` for panics inside tests
   and failing `TestMain` only when there is evidence in the output. Add
   tests for these paths (build timeout, failure without failing test).
+- **Check (2026-11-28, separate agent):** still present; references moved: `classify` is `runner.go:122-147` (default `Killed` at 142-145), hard kill → `Timeout` at `runner.go:106-108`; `runner_test.go:39-43` locks "failure without failing test → Killed" in. No `ERROR` status (`runner.go:20-27`). Hard kill during the build not reproduced.
 
 ### B4. Flaky tests and shared resources produce false `KILLED`
 - **Problem:** the baseline runs once, sequentially and with coverage; the
@@ -121,6 +183,7 @@ B-numbers are never reused, so references elsewhere stay valid.
 - **Fix idea:** a control run before the mutants: the unmodified code run
   exactly like a mutant (same flags, same parallelism), ideally twice. If
   it fails or is unstable, stop or warn (and suggest `-workers 1`).
+- **Check (2026-11-28, separate agent):** reproduced: a test binding a fixed port gives 0 % with `-workers 1` and 75 % (6 false `KILLED`) with `-workers 8`. The baseline is one `go test` call with vet and coverage; mutants use `-failfast -vet=off` without coverage (`coverage.go:164-175`, `runner.go:78-79`).
 
 ### B5. `SURVIVED` is not checked either
 - **Problem:** exit code 0 means `SURVIVED`; mutatest does not check that
@@ -129,6 +192,7 @@ B-numbers are never reused, so references elsewhere stay valid.
 - **Consequence:** mutants can "survive" tests that never ran.
 - **Fix idea:** count `run`/`pass` events per mutant; without any test run
   the status is `ERROR` (or a dedicated `NO_TESTS`), not `SURVIVED`.
+- **Check (2026-11-28, separate agent):** reproduced: code run from `init()`, `-run 'TestNothing$'` → 6/6 `SURVIVED` with zero tests run (`runner.go:109-111`).
 
 ### B6. The report hides how much code the tests never execute
 - **Problem:** since mutants are only generated in executed code (decided
@@ -145,6 +209,7 @@ B-numbers are never reused, so references elsewhere stay valid.
   mutation points in unexecuted code, counted but never generated/run) —
   plus a breakdown per mutator (relates to v0.4 item 5). Document the
   package-level-initializer gap in the README limitations.
+- **Check (2026-11-28, separate agent):** still present; `-json - testdata/calc` reports `not_covered: 0` although `Unused` (calc.go:48) never runs. calc has no `IsZero` (stale comment in `pipeline_test.go:254`). Initializer gap confirmed: `var W = twice(5) + 1` gets no mutants by default and is shown `(not covered)` with `-uncovered` although it always runs.
 
 ### B7. Kills are not traceable, reports not comparable
 - **Problem:** neither text nor JSON report says which test killed a
@@ -155,6 +220,7 @@ B-numbers are never reused, so references elsewhere stay valid.
 - **Fix idea:** record the first failing test and the number of tests run
   per mutant; add `meta` to the JSON: Go version, mutatest version, flags,
   `-run`/`-skip`, git commit (read-only), start time.
+- **Check (2026-11-28, separate agent):** still present: `jsonReport` has only `summary` and `mutants` (`json.go:9-12`); no killing test / test count per mutant (`json.go:25-38`, `report.Entry` `report.go:15-20`).
 
 ### B8. `-dry-run` shows ignored mutants as "covered"
 - **Evidence:** `report.WriteMutants` (`internal/report/report.go`)
@@ -168,6 +234,7 @@ B-numbers are never reused, so references elsewhere stay valid.
   `report.go`, `TestWriteMutantsStates`) was **reverted** on the owner's
   order before it was verified; patch kept at
   `.git/reverted-fixes-2026-11-28.patch`. The bug is present again.
+- **Check (2026-11-28, separate agent):** reproduced: `-dry-run testdata/inventory` shows both ignored mutants of `inventory.go:36` (`return-zero`, `relational`) as `(covered)`; `WriteMutants` is `report.go:91-102`.
 
 ### B9. `return-zero` still produces mutants that do not compile
 - **Evidence (reproduced):** `mutatest -v -mutators return-zero
@@ -195,6 +262,7 @@ B-numbers are never reused, so references elsewhere stay valid.
 - **Note (2026-11-28):** an uncommitted fix along these lines was
   **reverted** on the owner's order before it was verified; patch kept at
   `.git/reverted-fixes-2026-11-28.patch`. The bug is present again.
+- **Check (2026-11-28, separate agent):** reproduced exactly: 58 mutants, 3 `COMPILE_ERROR` at the listed places. `dropsLastUse` is `returnzero.go:63-93` (counts all `Info.Uses` at 83-85; only `*types.Var` at 72, so package names are ignored). Without `-v` only `SURVIVED` is listed (`report.go:66`).
 
 ### B10. Weak spots in mutatest's own tests
 - `runner.Run` and `coverage.RunBaseline` have no direct tests (reported
@@ -205,8 +273,9 @@ B-numbers are never reused, so references elsewhere stay valid.
 - The example modules are tiny: missing are a module with several packages
   (the "which packages test this code" logic), `TestMain`, subtests and
   `t.Parallel`.
+- **Check (2026-11-28, separate agent):** still present: coverage runner 22.2 %, coverage 42.3 %; no direct tests of `Run` / `RunBaseline`; two one-package example modules without `TestMain`, subtests or `t.Parallel`.
 
-### B11. Repository and documentation hygiene — FIX NOT WORKING
+### B11. Repository and documentation hygiene — FIXED (unverified)
 - **Problem:** IDEA.md was outdated: line 3 said "No code yet"; the CLI
   draft in §6 listed flags that do not exist (`-files`, `-diff`,
   `-exclude-mutators`) without marking them as planned, and lacked the
@@ -259,6 +328,32 @@ B-numbers are never reused, so references elsewhere stay valid.
   14. §9 config `.mutatest.yaml` vs TODO v0.4 #7 `.mutatest.json`.
   README: the "Planned" mutators point to the roadmap in IDEA.md, which
   does not list them (they are in TODO.md v0.4 #8).
+- **Done (second fix):** all 14 points and the README pointer:
+  (1) §4 table lists exactly the 12 mutators of `mutator.All()`, the 4
+  planned ones in a note pointing to TODO v0.4 #8; (2) §1 score formula
+  with timeout; (3) §7 coverage "own parser, no dependency"; (4) §6
+  planned: only `-diff` is in TODO, `-files`/`-exclude-mutators` marked as
+  unscheduled ideas; (5) §5 SKIPPED includes "no test package links the
+  code"; (6) §4 rule: only the original package is type-checked; (7) §4
+  remove-call/if-err rows and the unused-variables rule describe disabling,
+  remove-call skips `panic`; (8) §1/§3 step 6: no diff, before → after;
+  (9) §3.1: `//mutatest:ignore` lines are generated and `SKIPPED`,
+  `ignore-file` excludes; (10) §2: cgo per package, `//go:embed` not
+  handled; (11) §7 core types copied from the code (`Mutator`, `Mutation`,
+  `Mutant`, `report.Entry`, ID hash with `End`); (12) §3 diagram: real
+  `go list`/`go test` flags and temp path; (13) §6 sample output with the
+  real summary line and "without -v only SURVIVED"; (14) §9 config
+  `.mutatest.json`, remaining mutators listed. README "Planned" points to
+  TODO.md v0.4 #8 and IDEA §9.
+- **To verify (second fix):** repeat the first verification's method on
+  the whole IDEA.md (§1–§11, not only the listed points) against the
+  code, `go.mod`, `-h`, README and TODO.md; especially §7 types vs
+  `internal/mutator/mutator.go`, `internal/mutant/mutant.go`,
+  `internal/report/report.go`; §3 flags vs `internal/coverage/coverage.go`
+  and `internal/runner/runner.go`; §10 entries still true after the B1,
+  B14, B15 fixes. Note: §6 sample output now says "without -v only
+  SURVIVED" — this changes if B9's "show COMPILE_ERROR without -v" is
+  implemented again.
 
 ### B12. Mutant IDs depend on the selected mutators (side effect of B1)
 - **Problem:** when duplicates are merged, the alphabetically first
@@ -271,6 +366,7 @@ B-numbers are never reused, so references elsewhere stay valid.
   range + replacement, without the mutator), so equal changes get equal
   IDs regardless of the selection; at least document the limitation in
   IDEA.md §10 and the README.
+- **Check (2026-11-28, separate agent):** reproduced: `return 5 → return 0` at `inventory.go:55:10` is `2baacaba9493` (const-num) with all mutators and `21a5e9ab9de9` (return-zero) with `-mutators return-zero`; the ID hash includes the mutator (`mutant.go:302`).
 
 ### B13. Other side effects and gaps of the B1 fix
 - `negate-cond` skips `==`/`!=` always — also when `equality` is not
@@ -284,6 +380,92 @@ B-numbers are never reused, so references elsewhere stay valid.
 - **Fix idea:** make the negate-cond skip depend on `equality` being active
   and not ignored on that line; document the ignore behaviour at
   "Ignoring mutants"; consider normalising simple negations.
+- **Check (2026-11-28, separate agent):** still present, doc point partly done. `-mutators negate-cond` on `if a == b` yields no mutant (`conditions.go:27`). Cross-mutator ignoring is documented, but under "Mutators" (README), not under "Ignoring mutants". The `!(a < b)` vs `a >= b` example does not occur today: `relational` only shifts boundaries (`binary.go:40-43`); replace the example or mark it hypothetical.
+
+### B14. Toolchain warning: wrong rebuild hint, missing when only the toolchain is newer — FIXED (unverified)
+- **Found by:** verification of "Fixed after v0.3" (2026-11-28, separate
+  agent); the fix "a file the tests never execute could abort the run"
+  works only partly.
+- **Problem:** (a) for a module with `go 1.27` (no patch version, the
+  usual form) the warning suggests `GOTOOLCHAIN=go1.27 go build …`, which
+  the go command rejects: `go: invalid toolchain: go1.27 is a language
+  version but not a toolchain version (go1.27.x)`. (b) No up-front warning
+  when the toolchain that actually runs `go list`/`go test` is newer than
+  mutatest's build while the go directive is not (`toolchain go1.27.4`
+  line, `GOTOOLCHAIN=go1.27.4`, or the system Go upgraded after mutatest
+  was built). Then every import fails ("export data version 5 is greater
+  than maximum supported version 2") and the user only sees per-package
+  "type-checking … (mutations needing type information are skipped)"
+  warnings without cause or rebuild hint.
+- **Evidence:** `internal/pipeline/pipeline.go:401-408` builds the hint as
+  `"go"+moduleGo` and compares only `res.GoVersion` (go directive) with
+  `runtime.Version()`. Repro (a): module `go 1.27`, mutatest built with
+  1.26.5 → hint `GOTOOLCHAIN=go1.27`. Repro (b): module `go 1.26.0` +
+  `toolchain go1.27.4`, `GOTOOLCHAIN=auto mutatest -dry-run .` → no
+  toolchain warning, only the type-checking warning.
+- **Consequence:** silently weaker mutation set (type-dependent mutators
+  lose information in every package); the suggested fix command fails.
+- **Fix idea:** compare `runtime.Version()` with the toolchain the go
+  command really uses (`go env GOVERSION` in the module dir, or the
+  compiler version in the export data), and suggest a valid toolchain
+  name (that version, or `go<directive>.0` / the `toolchain` line when the
+  directive has no patch).
+- **Done:** `goToolchain` (`internal/pipeline/pipeline.go`) runs
+  `go env GOVERSION` in the module directory (after GOTOOLCHAIN switching);
+  `toolchainWarning(toolchain, moduleGo, built)` uses that version, falls
+  back to the go directive, compares only language versions (patch
+  releases change neither syntax nor export data) and never suggests a
+  bare language version (`go1.27` → `go1.27.0`). Tests:
+  `TestToolchainWarning` (10 cases incl. both repros), `TestGoToolchain`.
+  Manual repro with a mutatest built by Go 1.26.5 in a scratch module:
+  (a) `go 1.27` → hint `GOTOOLCHAIN=go1.27.0`; (b) `go 1.26.0` +
+  `toolchain go1.27.4` → warning with `GOTOOLCHAIN=go1.27.4` before the
+  type-checking warnings.
+- **To verify:** both repros again; check that `GOTOOLCHAIN=go1.27.0 go
+  build …` and the suggested hints are accepted by the go command; a
+  module whose toolchain equals mutatest's build (no warning); `GOTOOLCHAIN=local`
+  with an older local Go (no false warning); a failing `go env` (warning
+  falls back to the directive, no crash); `devel` builds of mutatest.
+
+### B15. Unexecuted unparsable files still cause type-checking warnings — FIXED (unverified)
+- **Found by:** verification of "Fixed after v0.3" (2026-11-28, separate
+  agent).
+- **Problem:** a file the selected tests never execute and that mutatest's
+  go/parser cannot parse is skipped silently (correct), but its partial AST
+  is still type-checked, so the package gets a type-checking warning that
+  names that file, claiming "mutations needing type information are
+  skipped" although types of the executed files are still available.
+  Also, the "Done" text says the parse warning states whether the tests
+  execute the file — the message (`internal/mutant/mutant.go:188`) does not.
+- **Evidence:** module `go 1.27.4`, package without imports, `r.go`
+  executed, `r_gen.go` (method with type parameters) not executed;
+  mutatest built with Go 1.26.5: `warning: type-checking ex.com/m127/r:
+  r/r_gen.go:5:37: undefined: T (mutations needing type information are
+  skipped)`, yet the arith mutant in r.go is still generated.
+  Code: `mutant.go:186-195` keeps the partial AST, `:215-217` warns with
+  the first type error.
+- **Consequence:** noise from code the tests cannot reach (contradicts the
+  stated benefit of the executed-code-only change) and a misleading
+  warning text.
+- **Done:** `generatePackage` (`internal/mutant/mutant.go`) reports a type
+  error only if it is located in a file that gets mutants (executed and
+  parsed); errors in skipped files are ignored. The warning text now says
+  "mutations that need the missing type information are skipped". The
+  wrong claim in "Done" ("the warning says whether the tests execute the
+  file") is corrected. Test: `TestGenerateTypeErrorsOnlyFromMutatedFiles`
+  (type errors only in an unexecuted unparsable file and an unexecuted
+  file → no warning; type error in an executed file → warning).
+- **To verify:** the verifier's repro (Go 1.27.4 module, executed `r.go`,
+  unexecuted `r_gen.go` with a generic method, mutatest built with
+  1.26.5) must print no type-checking warning; an import error in an
+  executed file must still warn; type errors *caused* in an executed file
+  by a declaration that lives in a skipped file (e.g. executed code calls
+  a function from the unparsable file) still warn — decide whether that
+  is wanted.
+- **Fix idea:** suppress or downgrade type errors located in unparsed or
+  unexecuted files (`types.Error.Pos` → file), word the warning as "type
+  information may be incomplete", and make the doc text match the parse
+  warning (or add "executed"/"not executed" to it).
 
 ---
 
@@ -410,8 +592,9 @@ Fixed after v0.3:
   A test run also showed (3): the export data reader built into mutatest
   (Go 1.26) panics on export data written by the Go 1.27 compiler
   ("export data version 5 is greater than maximum supported version 2").
-  Now: a file that cannot be parsed is skipped with a warning (it says
-  whether the selected tests execute it); its partial syntax tree still
+  Now: a file that cannot be parsed is skipped; a warning is printed only
+  if the selected tests execute it (files they never execute are skipped
+  silently — corrected after verification, see B15); its partial syntax tree still
   feeds type-checking, and all other files are mutated as before. In
   addition mutatest warns up front when the module's `go` directive is
   newer than the Go version it was built with, including the rebuild
@@ -420,6 +603,11 @@ Fixed after v0.3:
   need type information are skipped). Checked on the project: with the
   Go 1.26 build the run continues with warnings; built with Go 1.27.4 there
   are no warnings at all.
+  **Verification (2026-11-28, separate agent): partly working** — the run
+  no longer aborts (checked with a Go 1.27.4 module), but the rebuild hint
+  and the toolchain check are wrong/incomplete (B14), and unexecuted
+  unparsable files still cause misleading warnings (B15). "Only executed
+  code is mutated" / `-uncovered` and `.gitignore`: verified.
 
 - **Only code the selected tests execute is mutated.** Before, every file
   of every main-module package linked into the test binary was parsed,

@@ -62,6 +62,8 @@ func TestMutators(t *testing.T) {
 		{"logical", Logical{}, `func f(a, b, c bool) bool { return a && b || c }`, []string{"||→&&", "&&→||"}},
 
 		{"const-bool", ConstBool{}, `func f() bool { return true }`, []string{"true→false"}},
+		{"const-bool leaves x == true to equality", ConstBool{}, `func f(x bool) bool { return x == (true) }`, nil},
+		{"const-bool in && is mutated", ConstBool{}, `func f(x bool) bool { return x && true }`, []string{"true→false"}},
 		{"const-bool shadowed", ConstBool{}, `func f() bool { true := false; return true }`, []string{"false→true"}},
 
 		{"const-num int", ConstNum{}, `func f() int { return 5 }`, []string{"5→0", "5→6"}},
@@ -80,6 +82,9 @@ func TestMutators(t *testing.T) {
 		{"negate-cond constant", NegateCond{}, `func f() { for true { break } }`, nil},
 		{"negate-cond leaves == to equality", NegateCond{}, `func f(a int) { if a == 0 {} }`, nil},
 		{"negate-cond leaves != to equality", NegateCond{}, `func f(err error) { if (err != nil) {} }`, nil},
+		{"negate-cond leaves !(a == b) to equality", NegateCond{}, `func f(a, b int) { if !(a == b) {} }`, nil},
+		{"negate-cond leaves !!(a != b) to equality", NegateCond{}, `func f(a, b int) { for !(!(a != b)) {} }`, nil},
+		{"negate-cond on !ok", NegateCond{}, `func f(ok bool) { if !ok {} }`, []string{"!ok→!(!ok)"}},
 		{"negate-cond on a && b", NegateCond{}, `func f(a, b int) { if a == 0 && b != 1 {} }`, []string{"a == 0 && b != 1→!(a == 0 && b != 1)"}},
 
 		{"if-err", IfErr{}, `func f(g func() error) error { if err := g(); err != nil { return err }; return nil }`,
