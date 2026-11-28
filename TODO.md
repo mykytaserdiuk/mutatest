@@ -30,6 +30,24 @@ claim comes from the review's self-test and has not been reproduced yet.
    runs the checks from **To verify** independently. Only if it is 100 %
    sure the problem is gone may it delete the entry. Otherwise it records
    its findings in the entry and the entry stays.
+   **To verify is not the primary source:** it comes from the fixing agent
+   and may be incomplete or wrong. The verifier first checks the list
+   itself against **Problem**/**Evidence** and the real diff, then designs
+   its own independent test of the fix (reproduce the original failure,
+   extra cases, edge cases, a throwaway test). Passing only the listed
+   checks is never enough to delete an entry.
+4. **Fix not working** — if the verifier finds the problem is *not* (or
+   only partly) gone, it replaces `— FIXED (unverified)` in the heading
+   with `— FIX NOT WORKING` and adds a **Verification (<date>):** bullet
+   with its findings (what fails, commands, file:line). The entry stays
+   open for the next fix.
+
+**Verification is read-only for code (owner's rule, 2026-11-28):** a
+verification task only checks whether a bug still exists and updates the
+documentation (TODO.md, README.md, CLAUDE.md, IDEA.md). It **never changes
+code, tests or `testdata/`** — not even to "quickly fix" what it found.
+Throwaway tests go into a copy outside the repository. Fixing is a separate
+task that the owner starts explicitly.
 
 B-numbers are never reused, so references elsewhere stay valid.
 
@@ -68,6 +86,12 @@ B-numbers are never reused, so references elsewhere stay valid.
   `//mutatest:ignore` and fix the comment; consider heuristics for obvious
   cases (see v0.4 item 9) and fewer mutants on pure tuning constants
   (buffer sizes, capacities).
+- **Note (2026-11-28):** an uncommitted partial fix (`//mutatest:ignore`
+  on `Max`, `TestRun` expecting `SKIPPED`) was **reverted** on the owner's
+  order before it was verified; the patch is kept at
+  `.git/reverted-fixes-2026-11-28.patch`. Still open: `i := 1 → i := 0`
+  in `SumTo` cannot be marked per line/mutator without also hiding the
+  non-equivalent `i := 1 → i := 2`.
 
 ### B3. `KILLED` / `TIMEOUT` without evidence that a test detected the mutant
 - **Problem:** the classification treats every failure as detection.
@@ -129,10 +153,17 @@ B-numbers are never reused, so references elsewhere stay valid.
   `-run`/`-skip`, git commit (read-only), start time.
 
 ### B8. `-dry-run` shows ignored mutants as "covered"
-- **Evidence:** `report.WriteMutants` (`internal/report/report.go:91`)
-  prints only `covered` / `not covered` and ignores `Mutant.Ignored`.
-- **Fix idea:** print `(ignored)` for mutants suppressed by
-  `//mutatest:ignore`.
+- **Evidence:** `report.WriteMutants` (`internal/report/report.go`)
+  prints only `covered` / `not covered` and ignores `Mutant.Ignored`, so
+  `-dry-run` lists mutants suppressed by `//mutatest:ignore` as if they
+  would be tested.
+- **Fix idea:** print `(ignored)` (and `(ignored, not covered)` with
+  `-uncovered`) for mutants suppressed by `//mutatest:ignore`; test all
+  states; mention it in README "Ignoring mutants".
+- **Note (2026-11-28):** an uncommitted fix (`mutantState` in
+  `report.go`, `TestWriteMutantsStates`) was **reverted** on the owner's
+  order before it was verified; patch kept at
+  `.git/reverted-fixes-2026-11-28.patch`. The bug is present again.
 
 ### B9. `return-zero` still produces mutants that do not compile
 - **Evidence (reproduced):** `mutatest -v -mutators return-zero
@@ -143,20 +174,23 @@ B-numbers are never reused, so references elsewhere stay valid.
 - **Cause (from the code, `dropsLastUse` in
   `internal/mutator/returnzero.go`):**
   1. *Assignments count as uses.* It counts every identifier in
-     `types.Info.Uses`, which includes assignment targets. In
-     `statements.go:23` / `constbool.go:26` a local (`to` / `repl`) is only
-     re-assigned (`to = token.INC`) and read in the `return`; dropping the
-     return leaves only writes → "declared and not used".
-  2. *Imports are not considered.* At `mutator.go:109` `fmt.Errorf` is the
-     last use of `fmt` in the file; dropping it → "imported and not used".
+     `types.Info.Uses`, which includes assignment targets. A local that is
+     only re-assigned (`to = token.INC`) and read in the `return` looks
+     used elsewhere → "declared and not used".
+  2. *Imports are not considered.* `fmt.Errorf` as the last use of `fmt`
+     in the file → "imported and not used".
 - **Consequence:** breaks the rule "mutators only propose mutations that
   compile" and wastes runs.
 - **Fix idea:** count only reads (skip LHS of assignments and `x++`), and
-  also count uses of imported package names per file (`*types.PkgName`),
-  both per file (`Context.Stack[0]`). Add `mutator_test.go` cases:
-  last read after re-assignment, last use of an import, import used
-  elsewhere (must still mutate). Make `COMPILE_ERROR` mutants visible in
-  the text report without `-v`.
+  also count uses of imported package names per file (`*types.PkgName`).
+  Add `mutator_test.go` cases: last read after re-assignment, last use of
+  an import, import used elsewhere (must still mutate); edge cases:
+  dot/blank/renamed imports, read only inside a returned closure,
+  shadowing, multi-assignment, `pkg.T{}` in a type position. Make
+  `COMPILE_ERROR` mutants visible in the text report without `-v`.
+- **Note (2026-11-28):** an uncommitted fix along these lines was
+  **reverted** on the owner's order before it was verified; patch kept at
+  `.git/reverted-fixes-2026-11-28.patch`. The bug is present again.
 
 ### B10. Weak spots in mutatest's own tests
 - `runner.Run` and `coverage.RunBaseline` have no direct tests (reported
@@ -168,7 +202,7 @@ B-numbers are never reused, so references elsewhere stay valid.
   (the "which packages test this code" logic), `TestMain`, subtests and
   `t.Parallel`.
 
-### B11. Repository and documentation hygiene — FIXED (unverified)
+### B11. Repository and documentation hygiene — FIX NOT WORKING
 - **Problem:** IDEA.md was outdated: line 3 said "No code yet"; the CLI
   draft in §6 listed flags that do not exist (`-files`, `-diff`,
   `-exclude-mutators`) without marking them as planned, and lacked the
@@ -184,6 +218,43 @@ B-numbers are never reused, so references elsewhere stay valid.
   §1–§9 for other statements that contradict the code (e.g. timeout
   minimum, "optionally counted as NOT_COVERED", status table) and for
   claims that something is planned although it exists or vice versa.
+- **Verification (2026-11-28, separate agent): NOT verified, entry stays.**
+  §6 matches `internal/cli/flags.go` and `-h` exactly (17 flags: names,
+  types, defaults, meaning); header and §3 timeout line are fixed. The
+  To verify list was too narrow (only §1–§9, two of its examples were
+  already fine, no check against `mutator.All()` / `go.mod` / TODO.md
+  cross-references). Remaining contradictions in IDEA.md:
+  1. §4 table lists `unary`, `bitwise`, `const-string`, `branch` as if
+     implemented; `mutator.All()` (`internal/mutator/mutator.go:77-81`)
+     has 12 mutators, these are planned (TODO v0.4 #8).
+  2. §1 score `killed / (killed + survived)` ignores TIMEOUT; code:
+     `(killed+timeout)/(killed+timeout+survived)` (`report.go:49-58`).
+  3. §7 says coverage uses `golang.org/x/tools/cover`; `go.mod` has no
+     dependencies, `internal/coverage/coverage.go` parses the profile.
+  4. §6 "Planned (see TODO.md)" names `-files`, `-exclude-mutators`;
+     TODO.md v0.4 only has `-diff`.
+  5. §5 SKIPPED lacks "no test package links this code"
+     (`pipeline.go` `test()`, `runner.go:26`).
+  6. §4 rule "check with go/types that the mutation type-checks" is not
+     done; only the original package is type-checked (`mutant.go:206-214`).
+  7. §4 remove-call / if-err rows and the `_ = x` rule describe deletion;
+     the code disables (§10); remove-call skips `panic` (`statements.go:68`).
+  8. §1 / §3 step 6 "diff per survivor" does not exist and is not marked
+     planned (report shows Before → After, `report.go:63-76`).
+  9. §3.1 says files with `//mutatest:ignore` are excluded; §10 and
+     `internal/mutant/ignore.go` generate them and report `SKIPPED`.
+  10. §2: cgo is skipped per package (`mutant.go:160-161`), not per file;
+      `//go:embed` is not handled anywhere in `internal/`.
+  11. §7 draft interfaces differ from the code (`Mutations(n, c *Context)`
+      `mutator.go:51-54`; `Mutant` fields `mutant.go:26-40`; ID hash also
+      covers `End` `mutant.go:302`; no `Result{Output}`, `report.Entry`).
+  12. §3 sketch: `go list` / `go test` flags and the temp path
+      (`$TMPDIR/mutatest-XXXX/<id>/<base>`, `overlay.go:22,53`) differ.
+  13. §6 sample output: summary line differs from `report.go:80`; KILLED
+      lines only appear with `-v`.
+  14. §9 config `.mutatest.yaml` vs TODO v0.4 #7 `.mutatest.json`.
+  README: the "Planned" mutators point to the roadmap in IDEA.md, which
+  does not list them (they are in TODO.md v0.4 #8).
 
 ### B12. Mutant IDs depend on the selected mutators (side effect of B1)
 - **Problem:** when duplicates are merged, the alphabetically first

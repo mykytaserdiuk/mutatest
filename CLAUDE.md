@@ -141,6 +141,25 @@ go test ./...
     wrote the fix. Only that agent may delete the entry, after running the
     **To verify** checks itself; otherwise it adds its findings and the
     entry stays;
+  - **To verify is not the primary source of truth.** It was written by the
+    agent that made the fix and can be incomplete, too weak or simply
+    wrong (e.g. checks only the happy path, names a command that does not
+    test the claim, or claims something is checked that is not). The
+    verifying agent must first check the **To verify** list itself against
+    the original **Problem** / **Evidence** and the actual diff, and then
+    design its own independent way to prove the bug is gone (reproduce the
+    original failure on the old behaviour where possible, write additional
+    cases or a throwaway test, try edge cases the fix did not mention).
+    Passing only the listed checks is not enough to delete an entry;
+  - if the bug is **not** (or only partly) gone, the verifier replaces
+    `— FIXED (unverified)` in the heading with `— FIX NOT WORKING` and adds
+    a **Verification (<date>):** bullet with its findings;
+  - **Verification never changes code (owner's rule).** A task "check
+    whether bugs are fixed" may only check and update documentation
+    (TODO.md, README.md, CLAUDE.md, IDEA.md). It must not edit code, tests
+    or `testdata/`, not even to fix what it found; throwaway tests go into a
+    copy outside the repository. Fixing is a separate task that the owner
+    starts explicitly;
   - B-numbers are never reused. Details are in TODO.md.
 - Don't silently decide open design questions: record the decision and its
   rationale briefly in IDEA.md (e.g. in a new "Decisions" section).
