@@ -75,17 +75,53 @@ func PackageTimes(evs []Event) map[string]time.Duration {
 	return out
 }
 
-// TestsRan reports whether at least one test, example or benchmark of a
-// test binary was started (a "run" event with a test name). A passing go
-// test without one (-run matches nothing, no test files, TestMain without
-// m.Run) proves nothing about the code under test.
+// TestsRan reports whether at least one test of any package actually ran
+// (see TestedPackages). A passing go test without one (-run matches
+// nothing, no test files, every test skipped, TestMain without m.Run)
+// proves nothing about the code under test.
 func TestsRan(evs []Event) bool {
+	return len(TestedPackages(evs)) > 0
+}
+
+// TestedPackages returns the packages in which at least one test actually
+// ran: a test, example or fuzz seed without subtests (a leaf) that ended in
+// "pass" or "fail". Skipped tests do not count. A parent test counts through
+// its subtests; without any subtest event (e.g. -run 'TestP/none$') it is a
+// leaf itself, because its body ran and could have failed.
+func TestedPackages(evs []Event) map[string]bool {
+	type key struct{ pkg, test string }
+	ended := make(map[key]string) // last pass/fail/skip of each test
+	var started []key
 	for _, ev := range evs {
-		if ev.Action == "run" && ev.Test != "" {
-			return true
+		if ev.Test == "" {
+			continue
+		}
+		k := key{ev.Package, ev.Test}
+		switch ev.Action {
+		case "run":
+			started = append(started, k)
+		case "pass", "fail", "skip":
+			ended[k] = ev.Action
 		}
 	}
-	return false
+	parent := make(map[key]bool)
+	for _, k := range started {
+		for name := k.test; ; {
+			i := strings.LastIndexByte(name, '/')
+			if i < 0 {
+				break
+			}
+			name = name[:i]
+			parent[key{k.pkg, name}] = true
+		}
+	}
+	out := make(map[string]bool)
+	for k, action := range ended {
+		if !parent[k] && (action == "pass" || action == "fail") {
+			out[k.pkg] = true
+		}
+	}
+	return out
 }
 
 const timeoutPanic = "panic: test timed out after"

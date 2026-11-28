@@ -198,7 +198,7 @@ func open(ctx context.Context, cfg Config) (_ *session, err error) {
 	}()
 
 	cfg.logf("running baseline tests…")
-	s.base, err = coverage.RunBaseline(ctx, coverage.BaselineConfig{
+	baseCfg := coverage.BaselineConfig{
 		Dir:      dir,
 		Tags:     cfg.Tags,
 		Run:      cfg.Run,
@@ -207,7 +207,8 @@ func open(ctx context.Context, cfg Config) (_ *session, err error) {
 		Patterns: patterns,
 		TmpDir:   ws.Dir(),
 		Timeout:  cfg.BaseTimeout,
-	})
+	}
+	s.base, err = coverage.RunBaseline(ctx, baseCfg)
 	var baseErr *coverage.BaselineError
 	switch {
 	case errors.As(err, &baseErr):
@@ -226,16 +227,16 @@ func open(ctx context.Context, cfg Config) (_ *session, err error) {
 			return nil, err
 		}
 	}
-	if !gotest.TestsRan(s.base.Events) {
-		// go test passes without running a test; code executed only by
-		// init() still shows up as covered, so its mutants end as NO_TESTS.
-		cfg.logf("warning: the baseline ran no test (check -run/-skip and the test files); mutants will be NO_TESTS")
+	tested, err := s.testedCoverage(ctx, baseCfg)
+	if err != nil {
+		return nil, err
 	}
 	s.timeouts = newTimeoutPolicy(cfg, s.base)
 
 	s.mutants, err = mutant.Generate(res, mutant.Options{
 		Mutators:  mutators,
 		Coverage:  s.base.Profile,
+		Tested:    tested,
 		Uncovered: cfg.Uncovered,
 		Warnf:     func(format string, args ...any) { cfg.logf("warning: "+format, args...) },
 	})
@@ -255,6 +256,53 @@ func open(ctx context.Context, cfg Config) (_ *session, err error) {
 		s.sources[m.File] = src
 	}
 	return s, nil
+}
+
+// testedCoverage handles test binaries that ran no test in the baseline
+// (-run/-skip match none of their tests, every test skips, ...). Code that
+// only such a binary executes (e.g. from init) is covered, but a passing
+// run proves nothing about it. If some test binaries ran a test and others
+// did not, the tests of the former are run again with coverage to learn
+// which code a running test can see; mutants outside it end as NO_TESTS
+// instead of SURVIVED. nil means every mutant may survive (no binary
+// without tests, or none with: then the runner reports NO_TESTS itself).
+func (s *session) testedCoverage(ctx context.Context, baseCfg coverage.BaselineConfig) (*coverage.Profile, error) {
+	ran := gotest.TestedPackages(s.base.Events)
+	inRun := make(map[string]bool) // packages go test reported on
+	for _, ev := range s.base.Events {
+		if ev.Test == "" && ev.Package != "" {
+			inRun[ev.Package] = true
+		}
+	}
+	var withTests, without []string
+	for _, p := range s.res.TestPackages() {
+		switch {
+		case !inRun[p]:
+		case ran[p]:
+			withTests = append(withTests, p)
+		default:
+			without = append(without, p)
+		}
+	}
+	switch {
+	case len(withTests) == 0:
+		s.cfg.logf("warning: the baseline ran no test (check -run/-skip, t.Skip and TestMain without m.Run); no mutant can be SURVIVED")
+		return nil, nil
+	case len(without) == 0:
+		return nil, nil
+	}
+	s.cfg.logf("warning: no test ran in %s; code executed only there is NO_TESTS, not SURVIVED", strings.Join(without, ", "))
+	s.cfg.logf("running baseline coverage of the packages with tests…")
+	dir := filepath.Join(baseCfg.TmpDir, "tested")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		return nil, fmt.Errorf("pipeline: %w", err)
+	}
+	baseCfg.TmpDir, baseCfg.Patterns = dir, withTests
+	b, err := coverage.RunBaseline(ctx, baseCfg)
+	if err != nil {
+		return nil, fmt.Errorf("pipeline: baseline of the packages with tests: %w", err)
+	}
+	return b.Profile, nil
 }
 
 func (s *session) close() {
@@ -361,6 +409,10 @@ func (s *session) test(ctx context.Context, rc runner.Config, m mutant.Mutant) (
 		return e, err
 	}
 	e.Status, e.Duration = out.Status, out.Duration
+	if e.Status == runner.Survived && !m.Tested {
+		// The mutated code only ran in test binaries without a running test.
+		e.Status = runner.NoTests
+	}
 
 	if s.logDir != "" {
 		e.LogDir = filepath.Join(s.logDir, mutantLogName(m))

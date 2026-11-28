@@ -204,88 +204,6 @@ B-numbers are never reused, so references elsewhere stay valid.
   it fails or is unstable, stop or warn (and suggest `-workers 1`).
 - **Check (2026-11-28, separate agent):** reproduced: a test binding a fixed port gives 0 % with `-workers 1` and 75 % (6 false `KILLED`) with `-workers 8`. The baseline is one `go test` call with vet and coverage; mutants use `-failfast -vet=off` without coverage (`coverage.go:164-175`, `runner.go:78-79`).
 
-### B5. `SURVIVED` is not checked either — FIX NOT WORKING
-- **Problem:** exit code 0 means `SURVIVED`; mutatest does not check that
-  at least one test actually ran (e.g. `-run` matches nothing in an
-  affected package).
-- **Consequence:** mutants can "survive" tests that never ran.
-- **Fix idea:** count `run`/`pass` events per mutant; without any test run
-  the status is `ERROR` (or a dedicated `NO_TESTS`), not `SURVIVED`.
-- **Check (2026-11-28, separate agent):** reproduced: code run from `init()`, `-run 'TestNothing$'` → 6/6 `SURVIVED` with zero tests run (`runner.go:109-111`).
-- **Done (round 1):** cause confirmed at `internal/runner/runner.go:109-111`
-  (exit 0 → `SURVIVED` without looking at the events). New
-  `gotest.TestsRan` (any `run` event with a test name); `runner.passed`
-  maps a passing run without one to the new status `runner.NoTests`
-  (`NO_TESTS`), ignored in the score, always listed in the text report,
-  counted as `no tests: N` in the summary line and `summary.no_tests` in
-  JSON. The baseline still passes when it runs no test (checked: it does,
-  and init-only code is reported as covered); `pipeline.open` now warns
-  "the baseline ran no test …". Correction to the check above: a test
-  named in `-run` that exists and runs (e.g. `TestNothing` in the module)
-  makes `SURVIVED` correct — the code ran (from `init()`) while a test ran
-  and passed; the bug needs a `-run` that matches no test. Tests:
-  `TestPassed` (runner), `TestTestsRan` (gotest), extended report tests,
-  end-to-end `TestNoTests` (pipeline, temp module with init-only code,
-  `-run TestNone$` → NO_TESTS + warning, `-run TestNothing$` → SURVIVED).
-  Repro (init-only module, 8 mutants, `-run 'TestNone$'`): before 8
-  `SURVIVED`, score 0.0 %; after 8 `NO_TESTS`, score n/a, warning. Breadth:
-  `testdata/calc/calc_test.go` 22 (16 killed / 5 survived / 1 timeout,
-  77.3 %) and `testdata/inventory` 18 (10/6/0, 2 skipped, 62.5 %) —
-  identical per mutant before and after. Docs: README status table, score,
-  JSON; IDEA.md §5, §6 example, §10 decision.
-- **To verify (round 1):** only whole-run "no test" is detected: if one
-  affected package runs a test but the package whose `init()` executes the
-  mutated code runs none, the mutant is still `SURVIVED` (no per-package
-  check). Not tested: `TestMain` that exits 0 without `m.Run` (expected
-  `NO_TESTS`), fuzz/benchmark-only selections (`-run` with `-bench` is not
-  passed by mutatest), Windows. The summary line format changed (new
-  `no tests: N` field) — scripts parsing it must cope.
-- **Verification (2026-11-29, separate agent): FIX NOT WORKING.**
-  - **Works (measured):** init-only module, `-run 'TestNone$'`: HEAD 8/8
-    `SURVIVED`, score 0.0 %; new 8/8 `NO_TESTS`, score n/a, warning.
-    `-skip .`: HEAD 8 `SURVIVED`, new 8 `NO_TESTS`. Only Benchmark +
-    Example without `// Output:`: HEAD 8 `SURVIVED`, new 8 `NO_TESTS`.
-    No regression: `testdata/calc/calc_test.go` 22 (16 killed / 5 survived
-    / 1 timeout, 77.3 %) and `testdata/inventory` 18 (10/6/0, 2 skipped,
-    62.5 %) identical per mutant to HEAD; `-run Example` (Example with
-    Output) and a run without `-run` identical to HEAD; `-dry-run` output
-    identical (23 / 18 lines, diff 0). `loop.sh gate`: PASS.
-  - **Does not work 1 — per-package gap (the problem text's own
-    example):** module with `lib.Compute` called only from `init()` of
-    package `c`; package `a` imports `lib`; `-C m2 -run 'TestA$' ./...`.
-    HEAD: lib 4 `SURVIVED`, c 4 `SURVIVED`. New: c 4 `NO_TESTS`, but
-    **lib 4 `SURVIVED`** (log of `lib/lib.go:6:5 negate-cond`: `m2/a`
-    `--- PASS: TestA`, `m2/c` "testing: warning: no tests to run"). The
-    mutated code only ran in c's binary, where no test ran. Cause:
-    `internal/runner/runner.go:126-127` (`passed`) evaluates
-    `gotest.TestsRan` (`internal/gotest/gotest.go:82`) over the events of
-    all packages together; one test in any affected package suffices.
-    Idea: check per package whether a test ran; `SURVIVED` only if a test
-    ran in a package whose baseline coverage hits the mutant. Without
-    per-package coverage, conservatively: if any package in `Affected`
-    (`internal/discover/discover.go:203`) started zero tests → `NO_TESTS`,
-    or filter such packages out of `Affected`.
-  - **Does not work 2 — `t.Skip` (verifier's judgement that it belongs to
-    the symptom):** a single test that skips itself immediately yields
-    `run` then `skip`; `TestsRan` (`gotest.go:82-89`) counts it → 8/8
-    `SURVIVED` on HEAD and new. Typical: integration tests behind an env
-    variable. Idea: count only tests ending with `pass` or `fail`, not
-    `skip` (matches the entry's "count run/pass events").
-  - **Open decision (suspected, not a clear bug):** with
-    `-run 'TestP/none$'` the parent test runs although no subtest
-    matches → 8/8 `SURVIVED` on HEAD and new; needs a decision whether
-    that is `NO_TESTS`.
-  - **Misleading warning:** `TestMain` with `os.Exit(0)` without `m.Run`
-    (`-uncovered`): both HEAD and new give 10 `NOT_COVERED` (no coverage
-    without `m.Run`); the new baseline warning claims "mutants will be
-    NO_TESTS", which is wrong there.
-  - **Weaknesses of To verify:** presents the per-package gap as an open
-    point although it is the problem text's example; `t.Skip` and subtest
-    filters not mentioned; TestMain case assumed "expected `NO_TESTS`"
-    but measured `NOT_COVERED`; the summary-line format change for
-    parsing tools was not checked.
-  - Details/logs: `.claude/bugfix-runs/2026-11-28-B5-r1/verifier.md`.
-
 ### B6. The report hides how much code the tests never execute
 - **Problem:** since mutants are only generated in executed code (decided
   after v0.3, see "Done"), unexecuted code no longer appears anywhere: calc
@@ -573,6 +491,24 @@ B-numbers are never reused, so references elsewhere stay valid.
   information may be incomplete", and make the doc text match the parse
   warning (or add "executed"/"not executed" to it).
 
+### B16. Code that only runs in `init()` of a linked package is `SURVIVED` although no test exercises it
+- **Problem:** `Mutant.Tested` is derived from baseline coverage, and
+  execution during `init()` counts as covered. If any test runs in the
+  test binary, a mutant in code that only `init()` runs (e.g. package `c`
+  linked into the binary of `a`, whose `TestA` never calls it) stays
+  `SURVIVED`.
+- **Evidence (2026-11-29, verifier of B5 round 2):** m5 (c's code only in
+  `init()`, c linked into a's binary where `TestA` runs, `TestA` never
+  calls lib): 17 `SURVIVED` on HEAD and on the B5 fix.
+- **Cause:** `internal/mutant/mutant.go`, `newMutant` (`Tested` from
+  coverage); `init()` execution is indistinguishable from execution by a
+  test. A test ran, but none exercised the code.
+- **Consequence:** the same false `SURVIVED` as in B5 for this case; does
+  not match B5's title literally.
+- **Fix idea:** measure coverage after `init()` (profile difference to a
+  run with `-run '^$'`) and treat blocks covered only by that run as not
+  tested.
+
 ---
 
 ## v0.4 — planned
@@ -686,11 +622,24 @@ Decisions made in v0.3 (details in IDEA.md §10):
 
 Fixed after v0.3:
 
-- **Mutants no test ran against were `SURVIVED` (B5, unverified).** A
-  passing `go test` without any started test (e.g. `-run` matches nothing,
-  code only run from `init()`) now gives `NO_TESTS`, which is left out of
-  the score and always listed; the baseline warns when it runs no test.
-  Init-only repro: 8 `SURVIVED` → 8 `NO_TESTS`; calc/inventory unchanged.
+- **Mutants no test ran against were `SURVIVED` (B5).** A
+  passing run in which no test ran (`-run`/`-skip` select nothing, every
+  test calls `t.Skip`) or in which the mutated code only ran in packages
+  without a running test (e.g. from `init()`) now gives `NO_TESTS`: left
+  out of the score, always listed, with a baseline warning. Repros:
+  init-only 8 `SURVIVED` → 8 `NO_TESTS`; per-package lib 12 → 0
+  `SURVIVED`; `t.Skip` 8 → 0; calc/inventory unchanged.
+  **Verified (2026-11-29, separate agent):** symptom reproduced on HEAD
+  and gone on the new state (m2 `-run 'TestA$'`: 12 `SURVIVED` → 0, 17
+  `NO_TESTS`; `t.Skip` only: 8 → 8 `NO_TESTS`; TestMain without `m.Run`:
+  warning now correct). Real hits are kept (m2b: 12 → 8 `SURVIVED`, exactly
+  the branch the test reaches; `KILLED` via panic in `init()` kept). No
+  regression: `testdata/calc` 22 (16/5/1, 77.3 %) and `testdata/inventory`
+  18 (10/6/0, 62.5 %) identical per mutant, `-dry-run` identical,
+  `loop.sh gate` PASS. Subtest filter (`-run 'TestP/none$'`) stays
+  `SURVIVED` by documented decision (IDEA.md §10). Not measured: flaky
+  second baseline run, runtime on large modules, `go.work`, Windows,
+  summary-line parsers, "assert, then `t.Skip`". Limit: see B16.
 - **`return-zero` produced mutants that did not compile (B9, ~90 %).**
   Now only reads count (like the compiler), imports (named, renamed, dot)
   are counted per file, and a zero value is only inserted if its names

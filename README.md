@@ -231,7 +231,7 @@ Not implemented yet; see [TODO.md](TODO.md) (v0.4, item 8) and the roadmap in
 | `COMPILE_ERROR` | the mutant did not build | ignored |
 | `NOT_COVERED` | the selected tests never execute this code (only with `-uncovered`) | ignored |
 | `SKIPPED` | marked with `//mutatest:ignore`, or no test package links this code | ignored |
-| `NO_TESTS` | `go test` passed, but not a single test ran (e.g. `-run` matches nothing; the code only ran from `init()`) | ignored |
+| `NO_TESTS` | `go test` passed, but no test ran against the mutated code (e.g. `-run` matches nothing or every test calls `t.Skip`, and the code only ran from `init()` — also per package: the code only ran in a package whose tests were all filtered out) | ignored |
 
 **Mutation score** = (killed + timeout) / (killed + timeout + survived) × 100 %.
 
@@ -251,8 +251,12 @@ Why these choices:
   nothing about your tests; counting it as `SURVIVED` would report gaps
   for tests that never ran. It typically means `-run`/`-skip` select no
   test while the code still runs from `init()` (and therefore looks
-  covered). `NO_TESTS` mutants are always listed, and mutatest warns when
-  the baseline itself ran no test.
+  covered). Skipped tests do not count as run. With several test packages
+  it is decided per package: if the mutated code only ran in packages
+  where no test ran, the mutant is `NO_TESTS` (mutatest then runs the
+  baseline coverage once more for the packages with tests). `NO_TESTS`
+  mutants are always listed, and mutatest warns when the baseline ran no
+  test, or which packages ran none.
 
 Worked example from `testdata/inventory`: 18 mutants, 10 killed, 0 timeout,
 6 survived, 2 skipped → 10 / (10 + 0 + 6) = **62.5 %**.
