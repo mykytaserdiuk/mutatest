@@ -36,8 +36,10 @@ Reihenfolge (verbindlich):
    Runden im Eintrag auf je eine Zeile „Round N: …“ verdichten (Regel in
    TODO.md, „Lifecycle“). Kurzer Punkt unter „Done“ → „Fixed after v0.3“.
 
-Verboten: commit, push, GitHub, History ändern, nach bin/ bauen, Dateien
-außerhalb des Bugs ändern, unversionierte Fremddateien anfassen.
+Verboten: commit, push, GitHub, Branch wechseln/anlegen (`git switch`,
+`git branch` — Branches und Commits macht nur der Orchestrator mit
+`loop.sh`), History ändern, nach bin/ bauen, Dateien außerhalb des Bugs
+ändern, unversionierte Fremddateien anfassen.
 Binaries und Wegwerfmodule nur unter `$TMPDIR`.
 
 Abschlussbericht (Deutsch, ≤ 40 Zeilen, als letzte Nachricht):

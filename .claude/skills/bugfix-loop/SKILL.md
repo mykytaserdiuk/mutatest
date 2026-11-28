@@ -11,7 +11,7 @@ skill — picks the bug, briefs, hands results on, guards the process and
 reports; it never fixes or verifies itself.
 
 ```
-orchestrator: preflight (clean tree, snapshot, run dir)
+orchestrator: preflight (clean tree, branch loop-<Bxx>-round-<N>, run dir)
   │ brief (German)            ▼
   ├─▶ bugfix-fixer    (opus)   code + tests + TODO entry "FIXED (unverified)"
   │      report ──▶ saved to run dir; STATUS must be FIXED to go on
@@ -21,13 +21,45 @@ orchestrator: preflight (clean tree, snapshot, run dir)
   │ snapshot must equal S1     WORKING / INCONCLUSIVE
   ├─▶ bugfix-decider  (sonnet) docs only; everything it needs is inlined
   │      report ──▶ saved
-  └─ postflight: own gate, git status, usage, report to the owner
+  ├─ postflight: own gate, git status, usage, `loop.sh commit` on the branch
+  └─ after the bug's LAST round: `loop.sh finish` → push loop-* branches,
+     ONE pull request into master; the owner reviews and merges
 ```
 
 The entry rules (states, who may delete, read-only verification) are in
 CLAUDE.md ("How agents should work") and TODO.md ("Lifecycle of an entry").
 `loop.sh` (next to this file) does the mechanical work with short outputs:
-`entry <Bxx>`, `gate`, `mt <new|head> <args>`, `snapshot`, `usage <jsonl>`.
+`entry <Bxx>`, `gate`, `mt <new|head> <args>`, `snapshot`, `usage <jsonl>`,
+`branch <Bxx> <N>`, `commit <Bxx> <N> <verdict>`,
+`finish <Bxx> <N> <title> <body-file>`.
+
+## Branches and the pull request (owner's rule, CLAUDE.md)
+
+Only the orchestrator does git, and only through `loop.sh` — the three
+agents never run `git commit`, `git switch`, `git push` or `gh`.
+
+| Step | Command | Rule enforced by `loop.sh` |
+|---|---|---|
+| start round 1 | `loop.sh branch B9 1` | clean tree; branch `loop-B9-round-1` from `master` |
+| start round N | `loop.sh branch B9 N` | branch `loop-B9-round-N` from `loop-B9-round-(N-1)` (fetched from origin if needed) — every round inherits the previous one |
+| end of each round | `loop.sh commit B9 N "<verdict>"` | only on `loop-B9-round-N`, never on `master`; new files only under `internal/`, `cmd/`, `testdata/**.go`/`go.mod` — anything else (e.g. a stray `*.cover`) stops the commit |
+| bug done (VERIFIED, PARTLY FIXED, or round limit reached) | `loop.sh finish B9 N "<title>" <run-dir>/pr.md` | pushes only `loop-B9-round-*` (never `--force`, never `master`), opens ONE PR `loop-B9-round-N → master`; adds the Claude Code line to the body |
+| merge | — | **never by the loop.** The owner reviews and merges. |
+
+- The fix of round N is `git diff` against `HEAD` = the previous round's
+  commit (or `master` in round 1), so `loop.sh mt head` builds exactly the
+  state before this round.
+- The PR is opened **even if the bug is not solved**: its body
+  (`<run-dir>/pr.md`, written by the orchestrator) states the final
+  verdict, what each round proved, what is left, the round reports' paths
+  and the measured cost. Title: `loop B9: <verdict> after N round(s)`.
+- `gh` is not installed on the owner's Mac: `finish` then pushes the
+  branches and prints the compare URL; the owner opens the PR there.
+  With `gh` installed and logged in it creates the PR itself (and reports
+  an already open one instead of a duplicate).
+- Ask the owner to protect `master` on GitHub (require a pull request /
+  review before merging), so the rule "the loop never merges" is also
+  enforced technically.
 
 ## Roles: model, tools, context
 
@@ -53,7 +85,9 @@ brief (higher base cost, same rules).
 
 1. `git status` clean except files the owner explicitly keeps. Otherwise
    stop and ask the owner to commit: the fix must be exactly `git diff` vs
-   HEAD, and `mt head` must build the pre-fix code.
+   HEAD, and `mt head` must build the pre-fix code. Then
+   `loop.sh branch <Bxx> <N>` (round 1 from `master`, later rounds from the
+   previous round's branch).
 2. Pick **one** bug (see "Many bugs"). Write down: repro command, broad
    command (e.g. `-v -mutators return-zero ./internal/...`), round number.
 3. Create a run dir `.claude/bugfix-runs/<YYYY-MM-DD>-<Bxx>-r<N>/` (git-
@@ -103,10 +137,18 @@ agent files hold the rules; briefs stay short:
 3. `loop.sh usage <transcripts>` for the three agents (transcripts:
    `~/.claude/projects/<project>/<session>/subagents/agent-<id>.jsonl`) and
    append the table to the run dir.
-4. Tell the owner: verdict, what is proven (numbers), what is left, cost.
-   The owner commits. A FIX NOT WORKING starts the next round from the new
-   Verification bullet; INCONCLUSIVE reruns the verifier only.
-5. **Max. 3 rounds per bug**, then hand it to the owner: after three rounds
+4. `loop.sh commit <Bxx> <N> "<verdict>"` — the round's code, tests and
+   TODO.md changes are committed on its branch (nothing on `master`).
+5. Next round or finish: FIX NOT WORKING starts the next round (new branch
+   from this one, starting at the new Verification bullet); INCONCLUSIVE
+   reruns the verifier only (same round, same branch). When the bug is
+   VERIFIED, accepted as PARTLY FIXED, or the round limit is reached:
+   write `<run-dir>/pr.md` and run `loop.sh finish` — one PR into
+   `master`, solved or not.
+6. Tell the owner: verdict, what is proven (numbers), what is left, cost,
+   the PR link (or the compare URL). The owner merges.
+7. **Max. 3 rounds per bug** (the owner can set another limit in the
+   request, e.g. „maximal 2 Runden“), then finish with a PR and hand it to the owner: after three rounds
    the remaining problem is usually a design question, and each round costs
    ≈ 1–1.6 M token units. Exceptions only with the owner's OK.
 

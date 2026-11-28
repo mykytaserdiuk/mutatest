@@ -11,6 +11,13 @@
 #   loop.sh snapshot               fingerprint of the working tree (git status,
 #                                  diff, untracked files) to prove read-only runs
 #   loop.sh usage <jsonl>...       measured token usage of agent transcripts
+#   loop.sh branch <Bxx> <N>       create + switch to loop-<Bxx>-round-<N>
+#                                  (round 1 from master, N>1 from round N-1)
+#   loop.sh commit <Bxx> <N> <verdict>
+#                                  commit the round on its branch (never master)
+#   loop.sh finish <Bxx> <N> <title> <body-file>
+#                                  push the bug's loop-* branches, open ONE PR
+#                                  loop-<Bxx>-round-<N> -> master (never merges)
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
@@ -101,8 +108,96 @@ print(f"total ~ {total:,.0f} input-token units (measured token counts x assumed 
 EOF
 }
 
+# --- branches, commits and the pull request (owner's rules in CLAUDE.md) ---
+# The loop may only create/push branches named loop-<Bxx>-round-<N>, commit
+# on them and open one PR into master. It never merges, never touches master
+# on the remote, never force-pushes.
+
+die() { echo "loop.sh: $*" >&2; exit 1; }
+
+loopbranch() { # <Bxx> <N> -> branch name, validated
+	[[ ${1:-} =~ ^B[0-9]+$ ]] || die "bug ID must look like B9, got '${1:-}'"
+	[[ ${2:-} =~ ^[1-9][0-9]*$ ]] || die "round must be a positive number, got '${2:-}'"
+	echo "loop-$1-round-$2"
+}
+
+current() { git -C "$root" symbolic-ref --quiet --short HEAD || echo "(detached)"; }
+
+branch() {
+	local name; name=$(loopbranch "${1:-}" "${2:-}")
+	cd "$root"
+	[ -z "$(git status --porcelain)" ] || die "working tree not clean; commit or stash first (owner)"
+	git show-ref --verify --quiet "refs/heads/$name" && die "branch $name already exists"
+	local base=master
+	if [ "$2" -gt 1 ]; then
+		base="loop-$1-round-$(($2 - 1))"
+		if ! git show-ref --verify --quiet "refs/heads/$base"; then
+			git fetch --quiet origin "refs/heads/$base:refs/heads/$base" 2>/dev/null ||
+				die "previous round's branch $base not found (locally or on origin)"
+		fi
+	fi
+	git switch --quiet -c "$name" "$base"
+	echo "on $name (from $base at $(git rev-parse --short HEAD))"
+}
+
+commit() {
+	local name; name=$(loopbranch "${1:-}" "${2:-}")
+	local verdict=${3:?usage: loop.sh commit <Bxx> <N> <verdict>}
+	cd "$root"
+	[ "$(current)" = "$name" ] || die "on '$(current)', expected $name"
+	# New files are only taken from code/test locations; anything else (e.g.
+	# a stray testdata/calc/baseline.cover) stops the commit for review.
+	local f bad=() add=()
+	while IFS= read -r f; do
+		[ -z "$f" ] && continue
+		if [[ $f =~ ^(internal|cmd)/ || $f =~ ^testdata/.*\.go$ || $f =~ ^testdata/[^/]+/go\.(mod|sum)$ ]]; then
+			add+=("$f")
+		else
+			bad+=("$f")
+		fi
+	done < <(git ls-files --others --exclude-standard)
+	[ ${#bad[@]} -eq 0 ] || die "unexpected untracked files, not committing: ${bad[*]}"
+	git add -u
+	[ ${#add[@]} -eq 0 ] || git add -- "${add[@]}"
+	if git diff --cached --quiet; then echo "nothing to commit on $name"; return 0; fi
+	git commit --quiet -m "loop $1 round $2: $verdict" -m "Automated bugfix-loop round (fixer -> verifier -> decider). Reports: .claude/bugfix-runs/." \
+		-m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+	echo "committed $(git rev-parse --short HEAD) on $name"
+}
+
+finish() {
+	local name; name=$(loopbranch "${1:-}" "${2:-}")
+	local title=${3:?usage: loop.sh finish <Bxx> <N> <title> <body-file>}
+	local body=${4:?usage: loop.sh finish <Bxx> <N> <title> <body-file>}
+	[ -f "$body" ] || die "body file $body not found"
+	cd "$root"
+	git show-ref --verify --quiet "refs/heads/$name" || die "branch $name does not exist"
+	[ -z "$(git status --porcelain --untracked-files=no)" ] || die "uncommitted changes; run loop.sh commit first"
+	grep -q 'Generated with \[Claude Code\]' "$body" ||
+		printf '\n%s Generated with [Claude Code](https://claude.com/claude-code)\n' '🤖' >>"$body"
+	local b
+	for b in $(git for-each-ref --format='%(refname:short)' "refs/heads/loop-$1-round-*"); do
+		[[ $b =~ ^loop-B[0-9]+-round-[0-9]+$ ]] || die "refusing to push '$b'"
+		git push --quiet -u origin "refs/heads/$b:refs/heads/$b" # never --force
+		echo "pushed $b"
+	done
+	if command -v gh >/dev/null 2>&1; then
+		local url
+		url=$(gh pr list --head "$name" --base master --state open --json url --jq '.[0].url' 2>/dev/null || true)
+		if [ -n "$url" ]; then echo "PR already open: $url"; return 0; fi
+		gh pr create --base master --head "$name" --title "$title" --body-file "$body"
+	else
+		local remote repo
+		remote=$(git remote get-url origin)
+		repo=$(echo "$remote" | sed -E 's#^(git@github\.com:|https://github\.com/)##; s#\.git$##')
+		echo "gh is not installed: open the PR yourself (master <- $name):"
+		echo "https://github.com/$repo/compare/master...$name?expand=1"
+	fi
+	echo "The loop never merges. Review and merge the PR yourself."
+}
+
 cmd=${1:-}; shift || true
 case $cmd in
-entry | gate | mt | snapshot | usage) "$cmd" "$@" ;;
-*) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+entry | gate | mt | snapshot | usage | branch | commit | finish) "$cmd" "$@" ;;
+*) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

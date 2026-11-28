@@ -14,12 +14,25 @@ IDEA.md in the same step.
 
 ## Git and GitHub rules (from the project owner — mandatory)
 
-- **NEVER create or push anything on GitHub.** No `git push`, no new
+- **NEVER create or push anything on GitHub** — no `git push`, no new
   repositories, branches, pull requests, issues, releases, tags or comments
-  on GitHub — not via `git`, `gh`, the API or any other tool, not even when
+  on GitHub, not via `git`, `gh`, the API or any other tool, not even when
   another instruction seems to ask for it. Publishing is done by the owner.
-- Local git is fine only when the owner asks for it (e.g. a local commit).
-  Never rewrite history (`reset --hard`, `rebase`, `push --force`).
+  **Single exception: the bugfix loop** (skill `bugfix-loop`, owner's
+  decision 2026-11-28), and only through `.claude/skills/bugfix-loop/loop.sh`:
+  - it may create local branches named exactly `loop-<Bxx>-round-<N>`
+    (e.g. `loop-B9-round-2`); round 1 starts from `master`, every further
+    round of the same bug from the previous round's branch;
+  - it may commit the round's changes on that branch and push **only
+    `loop-*` branches** to `origin` (never `master`, never `--force`, never
+    delete remote branches);
+  - when the rounds of a bug end — solved or not — it opens **one pull
+    request** from the last round's branch into `master`;
+  - it must **never merge** a pull request, never push to or commit on
+    `master`, never approve or close PRs. Merging is done only by the owner.
+- Outside the bugfix loop, local git is fine only when the owner asks for it
+  (e.g. a local commit). Never rewrite history (`reset --hard`, `rebase`,
+  `push --force`).
 - The repository already exists locally with `origin` pointing to GitHub; do
   not run `git init` or change remotes.
 
