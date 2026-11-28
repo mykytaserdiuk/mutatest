@@ -30,7 +30,10 @@ type Context struct {
 	// Stack holds the ancestors of the current node, outermost first.
 	Stack []ast.Node
 
-	uses map[types.Object]int // lazily built use counts, see dropsLastUse
+	// Lazily built per file, see dropsLastUse.
+	uses       map[any]int
+	alias      map[types.Object]types.Object
+	dotImports map[*types.Package]*ast.ImportSpec
 }
 
 // Text returns the source text of n.

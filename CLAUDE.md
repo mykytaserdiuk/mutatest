@@ -166,6 +166,13 @@ go test ./...
     copy outside the repository. Fixing is a separate task that the owner
     starts explicitly;
   - B-numbers are never reused. Details are in TODO.md.
+- To fix TODO.md bugs automatically, use the project skill
+  `/bugfix-loop` (`.claude/skills/bugfix-loop/SKILL.md`) with the agents
+  `bugfix-fixer`, `bugfix-verifier` (read-only) and `bugfix-decider` in
+  `.claude/agents/`: one bug per round, German briefs, clean working tree
+  before a round, the orchestrator runs the gate itself. Read a single
+  entry with `.claude/skills/bugfix-loop/loop.sh entry <Bxx>` instead of
+  loading all of TODO.md.
 - Don't silently decide open design questions: record the decision and its
   rationale briefly in IDEA.md (e.g. in a new "Decisions" section).
 - Known `-overlay` limitations (cgo, `//go:embed`, `go.mod`) are described in

@@ -155,8 +155,9 @@ Rules:
   in the score).
 - Unused variables/imports: code is **disabled instead of deleted**
   (`if false { … }`, `false && (…)`, see §10), so everything it uses stays
-  referenced; `return-zero` skips a result that contains the last use of a
-  local variable.
+  referenced; `return-zero` skips a result that contains the last read of
+  a local variable or the last use of an import of the file, and a zero
+  value whose names (`T`, `new`, `nil`, `false`) are shadowed at the return.
 
 ## 5. Result status
 
@@ -217,8 +218,8 @@ Example:
 mutatest -run 'TestCalc' ./internal/calc/...
 ```
 
-Output (shape; without `-v` only `SURVIVED` mutants are listed, with `-v`
-all of them):
+Output (shape; without `-v` only `SURVIVED` and `COMPILE_ERROR` mutants are
+listed, with `-v` all of them):
 
 ```
 SURVIVED  internal/calc/calc.go:42:9   relational  a < b  →  a <= b
@@ -370,8 +371,20 @@ type Entry struct {
   `if false { … }`, `if-err` rewrites the condition to `false && (err != nil)`.
   Deleting code would leave variables/imports unused and fail to compile.
 - **`return-zero` skips** results that are already zero, that hold the last
-  use of a local variable (receivers, parameters and named results excepted),
-  and zero values that would need another package's type name.
+  read of a local variable (receivers, parameters and named results
+  excepted) or the last use of an import of the file (named, renamed or dot
+  import), and zero values that would need another package's type name.
+  Counting follows the compiler: plain assignment targets (`x = …`, names
+  redeclared by `:=`, `for k = range`) are not reads, `x++`/`x += 1` and
+  `x.f = …` are; the per-clause variables of a type switch count as one;
+  variables declared inside the removed expression (a function literal) are
+  ignored (B9).
+  Every identifier in the inserted zero value text (the type name of `T{}`,
+  `new` and the type parameter of `*new(T)`, `nil`, `false`) must resolve,
+  from the innermost scope at the result (`Scope.LookupParent`), to the
+  intended object (TypeName, type parameter, universe object); otherwise
+  the mutant is skipped, e.g. `token := lex(s); return token` with result
+  type `token` (B9, round 2).
 - **Ignore directives (v0.2):** `//mutatest:ignore [ids]` (same line, or the
   next line when standing alone), `//mutatest:ignore-file`. Ignored mutants
   are generated but reported as `SKIPPED`, so `-dry-run` still shows them.

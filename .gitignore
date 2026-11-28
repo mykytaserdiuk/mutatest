@@ -20,6 +20,9 @@
 # Local Claude Code settings (personal, may contain secrets)
 .claude/settings.local.json
 
+# Reports and logs of automated bugfix rounds (skill bugfix-loop)
+.claude/bugfix-runs/
+
 # Environment files
 .env
 .env.*

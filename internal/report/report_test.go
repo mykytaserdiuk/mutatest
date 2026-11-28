@@ -66,14 +66,14 @@ func TestWriteJSON(t *testing.T) {
 }
 
 func TestWriteText(t *testing.T) {
-	entries := []Entry{entry(runner.Killed, "x < y"), entry(runner.Survived, "a < b")}
+	entries := []Entry{entry(runner.Killed, "x < y"), entry(runner.Survived, "a < b"), entry(runner.CompileError, "p < q")}
 
 	var b strings.Builder
 	if err := WriteText(&b, entries, false); err != nil {
 		t.Fatal(err)
 	}
 	out := b.String()
-	for _, want := range []string{"SURVIVED", "calc.go:3:9", "a < b  →  a < b=", "Mutation score: 50.0 %"} {
+	for _, want := range []string{"SURVIVED", "calc.go:3:9", "a < b  →  a < b=", "COMPILE_ERROR", "p < q  →  p < q=", "compile error: 1", "Mutation score: 50.0 %"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}

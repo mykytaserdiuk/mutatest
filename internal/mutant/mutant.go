@@ -221,6 +221,9 @@ func generatePackage(res *discover.Result, pkg *discover.Package, opts Options) 
 		Types: make(map[ast.Expr]types.TypeAndValue),
 		Defs:  make(map[*ast.Ident]types.Object),
 		Uses:  make(map[*ast.Ident]types.Object),
+		// Implicits lets return-zero treat the per-clause variables of a
+		// type switch as one (mutator.Context.dropsLastUse).
+		Implicits: make(map[ast.Node]types.Object),
 	}
 	// Only type errors in files that get mutants matter: errors inside a
 	// skipped file (not executed, or not parsable) do not take type

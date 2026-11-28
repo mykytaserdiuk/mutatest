@@ -67,7 +67,7 @@ Flags must come **before** the arguments.
 | `-threshold P` | | exit with code 3 if the mutation score is below P percent |
 | `-dry-run` | | list the mutants without running them |
 | `-keep` | | keep the temporary mutant files (debugging) |
-| `-v` | | show progress and every mutant, not only survivors |
+| `-v` | | show progress and every mutant, not only survivors and compile errors |
 | `-C dir` | `.` | directory to resolve arguments against |
 
 Examples:
@@ -187,7 +187,7 @@ Ignored mutants are reported as `SKIPPED`.
 | `if-err` | disable `if err != nil { … }` | `err != nil` → `false && (err != nil)` | blocks with `else`, non-error types |
 | `incdec` | `++`↔`--` | `i++` → `i--` | — |
 | `assign-op` | `+=`↔`-=`, `*=`↔`/=` | `s += n` → `s -= n` | string `+=`, `x *= 0` |
-| `return-zero` | each returned value → zero value | `return x, err` → `return 0, err` | values already zero, the last use of a local variable, types from other packages that need a name |
+| `return-zero` | each returned value → zero value | `return x, err` → `return 0, err` | values already zero, the last use of a local variable, types from other packages that need a name, zero values whose name is shadowed by a local (`token := …; return token` with result type `token`) |
 | `remove-call` | disable a call statement | `log.Reset()` → `if false { log.Reset() }` | `panic(…)` |
 
 Rules that keep every mutant compilable:
@@ -205,7 +205,9 @@ never counts twice in the score. If one of them is
 ignored with `//mutatest:ignore`, the kept one is ignored too.
 
 A mutant that still fails to build is reported as `COMPILE_ERROR` and does
-not count towards the score.
+not count towards the score. Mutators should only propose changes that
+compile, so a compile error is a bug in mutatest: such mutants are listed
+in the report even without `-v` (please report them).
 
 ### Planned
 

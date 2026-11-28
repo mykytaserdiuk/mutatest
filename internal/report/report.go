@@ -58,12 +58,14 @@ func (s Summary) Score() (score float64, ok bool) {
 	return 100 * float64(detected) / float64(total), true
 }
 
-// WriteText writes a human-readable report. Surviving mutants are always
-// listed; all other mutants only when verbose is set.
+// WriteText writes a human-readable report. Surviving mutants and compile
+// errors are always listed; all other mutants only when verbose is set.
 func WriteText(w io.Writer, entries []Entry, verbose bool) error {
 	tw := newTable(w)
 	for _, e := range entries {
-		if !verbose && e.Status != runner.Survived {
+		// Survivors are test gaps; a compile error is a mutatest bug (every
+		// mutant should build), so it must not go unnoticed either.
+		if !verbose && e.Status != runner.Survived && e.Status != runner.CompileError {
 			continue
 		}
 		m := e.Mutant

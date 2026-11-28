@@ -21,9 +21,10 @@ func mutations(t *testing.T, m Mutator, src string) []string {
 		t.Fatalf("parse: %v", err)
 	}
 	info := &types.Info{
-		Types: make(map[ast.Expr]types.TypeAndValue),
-		Defs:  make(map[*ast.Ident]types.Object),
-		Uses:  make(map[*ast.Ident]types.Object),
+		Types:     make(map[ast.Expr]types.TypeAndValue),
+		Defs:      make(map[*ast.Ident]types.Object),
+		Uses:      make(map[*ast.Ident]types.Object),
+		Implicits: make(map[ast.Node]types.Object),
 	}
 	conf := types.Config{Importer: importer.Default()}
 	pkg, err := conf.Check("p", fset, []*ast.File{f}, info)
@@ -35,8 +36,25 @@ func mutations(t *testing.T, m Mutator, src string) []string {
 	Walk(f, c, []Mutator{m}, func(_ Mutator, mt Mutation) {
 		s, e := fset.Position(mt.Start).Offset, fset.Position(mt.End).Offset
 		got = append(got, full[s:e]+"→"+mt.Replacement)
+		// Mutators must only propose mutations that compile.
+		if err := typeCheck(full[:s] + mt.Replacement + full[e:]); err != nil {
+			t.Errorf("mutation %s→%s does not compile: %v", full[s:e], mt.Replacement, err)
+		}
 	})
 	return got
+}
+
+// typeCheck reports the first type error in src, including "declared and
+// not used" and "imported and not used".
+func typeCheck(src string) error {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "p.go", src, 0)
+	if err != nil {
+		return err
+	}
+	conf := types.Config{Importer: importer.Default()}
+	_, err = conf.Check("p", fset, []*ast.File{f}, nil)
+	return err
 }
 
 func TestMutators(t *testing.T) {
@@ -111,6 +129,93 @@ func TestMutators(t *testing.T) {
 			`func f(g func() (int, error)) (*int, error) { n, err := g(); if err != nil { return nil, err }; return &n, nil }`,
 			[]string{"err→nil"}},
 		{"return-zero generic", ReturnZero{}, `func f[T any](v T) T { return v }`, []string{"v→*new(T)"}},
+
+		// B9: dropping the last read of a variable or the last use of an
+		// import must not produce a mutant ("declared/imported and not used").
+		{"return-zero last read after assignment", ReturnZero{},
+			`func f(b bool) int { x := 1; if b { x = 2 }; return x }`, nil},
+		{"return-zero last read after parenthesized assignment", ReturnZero{},
+			`func f() int { var x int; (x) = 2; return x }`, nil},
+		{"return-zero last read after multi-assignment", ReturnZero{},
+			`func f(g func() (int, error)) (int, error) { var n int; var err error; n, err = g(); return n, err }`, nil},
+		{"return-zero redeclared in :=", ReturnZero{},
+			`func f(g func() (int, error)) (int, error) { a, err := g(); _ = a; b, err := g(); _ = b; return a + b, err }`,
+			[]string{"a + b→0"}},
+		{"return-zero last read after range assignment", ReturnZero{},
+			`func f(m map[int]int) (int, int) { var k, v int; for k, v = range m {}; return k, v }`, nil},
+		{"return-zero increment is a read", ReturnZero{},
+			`func f() (int, int) { x, y := 1, 2; x++; y += 3; return x, y }`, []string{"x→0", "y→0"}},
+		{"return-zero field assignment is a read", ReturnZero{},
+			`type T struct{ f int }; func f() T { var s T; s.f = 1; return s }`, []string{"s→T{}"}},
+		{"return-zero read elsewhere", ReturnZero{},
+			`func f(b bool) int { x := 1; if b { x = 2 }; _ = x; return x }`, []string{"x→0"}},
+		{"return-zero read only in returned closure", ReturnZero{},
+			`func f() func() int { x := 1; return func() int { return x } }`, nil},
+		{"return-zero local of returned closure", ReturnZero{},
+			`func f() func() int { return func() int { x := 1; return x } }`, []string{"func() int { x := 1; return x }→nil"}},
+		{"return-zero read inside other closure", ReturnZero{},
+			`func f() int { x := 1; g := func() int { return x }; _ = g; return x }`, []string{"x→0", "x→0"}},
+		{"return-zero shadowed variable", ReturnZero{},
+			`func f(b bool) int { x := 1; _ = x; if b { x := 2; return x }; return 0 }`, nil},
+		{"return-zero shadowing outer read", ReturnZero{},
+			`func f(b bool) int { x := 1; if b { x := 2; _ = x }; return x }`, nil},
+		{"return-zero type switch var read in other clause", ReturnZero{},
+			`func f(a any) any { switch v := a.(type) { case int: return v; case string: _ = v }; return nil }`, []string{"v→nil"}},
+		{"return-zero type switch var read only once", ReturnZero{},
+			`func f(a any) any { switch v := a.(type) { case int: return v; case string: }; return nil }`, nil},
+		{"return-zero last use of import", ReturnZero{},
+			`import "errors"; func f() error { return errors.New("x") }`, nil},
+		{"return-zero import used elsewhere", ReturnZero{},
+			`import "errors"; var errX = errors.New("x"); func f() error { return errors.New("y") }`, []string{`errors.New("y")→nil`}},
+		{"return-zero import used in type position", ReturnZero{},
+			`import "strings"; func f() *strings.Builder { return new(strings.Builder) }`, []string{"new(strings.Builder)→nil"}},
+		{"return-zero last use of import in type position", ReturnZero{},
+			`import "strings"; func f() any { return strings.Builder{} }`, nil},
+		{"return-zero last use of renamed import", ReturnZero{},
+			`import e "errors"; func f() error { return e.New("x") }`, nil},
+		{"return-zero renamed import used elsewhere", ReturnZero{},
+			`import e "errors"; var errX = e.New("x"); func f() error { return e.New("y") }`, []string{`e.New("y")→nil`}},
+		{"return-zero last use of dot import", ReturnZero{},
+			`import . "errors"; func f() error { return New("x") }`, nil},
+		{"return-zero dot import used elsewhere", ReturnZero{},
+			`import . "errors"; var errX = New("x"); func f() error { return New("y") }`, []string{`New("y")→nil`}},
+		{"return-zero dot import and same package named", ReturnZero{},
+			`import (. "errors"; e "errors"); var errX = e.New("x"); func f() error { return New("y") }`, nil},
+		{"return-zero blank import", ReturnZero{},
+			`import _ "errors"; func f(err error) error { return err }`, []string{"err→nil"}},
+		// The zero value text must still denote the same objects at the
+		// return: locals shadowing the type or a predeclared name (B9).
+		{"return-zero local named like result type", ReturnZero{},
+			`type token struct{ kind int }; func lex(s string) token { return token{len(s)} }; func next(s string) token { token := lex(s); if token.kind == 0 { token.kind = 1 }; return token }`,
+			[]string{"token{len(s)}→token{}"}},
+		{"return-zero local shadows result type", ReturnZero{},
+			`type TT struct{ v int }; func mkT() TT { return TT{1} }; func f() TT { TT := 1; _ = TT; return mkT() }`,
+			[]string{"TT{1}→TT{}"}},
+		{"return-zero local named new", ReturnZero{},
+			`func f[X any](x X) X { new := 1; _ = new; return x }`, nil},
+		{"return-zero local shadows type parameter", ReturnZero{},
+			`func f[X any](x X) X { { X := 1; _ = X; return x } }`, nil},
+		{"return-zero local named nil", ReturnZero{},
+			`func f(p *int, s []int, e error) (*int, []int, error) { nil := 0; _ = nil; return p, s, e }`, nil},
+		{"return-zero local named false", ReturnZero{},
+			`func f(b bool) bool { false := 1; _ = false; return b }`, nil},
+		{"return-zero local named true", ReturnZero{},
+			`func f(b bool) bool { true := 1; _ = true; return b }`, []string{"b→false"}},
+		{"return-zero shadowing in unrelated scope", ReturnZero{},
+			`type T struct{}; var t0 T; func g() T { return t0 }; func f(b bool, p *int, x int) (T, *int, bool, int) { if b { T, nil, false, new := 1, 2, 3, 4; _, _, _, _ = T, nil, false, new }; return g(), p, b, x }`,
+			[]string{"t0→T{}", "g()→T{}", "p→nil", "b→false", "x→0"}},
+		{"return-zero shadowed after the return", ReturnZero{},
+			`type T struct{}; var t0 T; func g() T { return t0 }; func f() T { if true { return g() }; T := 1; _ = T; return g() }`,
+			[]string{"t0→T{}", "g()→T{}"}}, // only the return before `T := 1`
+		{"return-zero generic without shadowing", ReturnZero{},
+			`func f[X any](x X, s string, n int) (X, string, int) { return x, s, n }`, []string{"x→*new(X)", "s→\"\"", "n→0"}},
+		{"return-zero string and number ignore shadowing", ReturnZero{},
+			`func f(s string, n int) (string, int) { nil, false, new := 1, 2, 3; _, _, _ = nil, false, new; return s, n }`,
+			[]string{"s→\"\"", "n→0"}},
+		{"return-zero local type in closure", ReturnZero{},
+			`func f() { type L struct{}; g := func(l L) L { return l }; _ = g }`, []string{"l→L{}"}},
+		{"return-zero local type shadowed in closure", ReturnZero{},
+			`func f() { type L struct{}; g := func(l L) L { L := 1; _ = L; return l }; _ = g }`, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

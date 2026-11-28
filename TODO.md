@@ -53,6 +53,25 @@ code, tests or `testdata/`** — not even to "quickly fix" what it found.
 Throwaway tests go into a copy outside the repository. Fixing is a separate
 task that the owner starts explicitly.
 
+5. **Partly fixed (owner decision)** — the owner may stop the rounds and
+   accept a partial fix: heading `— PARTLY FIXED (~N %, owner decision
+   <date>)`; the entry is shortened to the latest state (problem, current
+   fix, latest evidence, open rest, To verify) — older rounds are removed.
+6. **Inconclusive** — the verifier could not finish a reliable check (e.g.
+   the bug did not reproduce on HEAD, a run was incomplete). The heading
+   keeps `— FIXED (unverified)`; a **Verification (<date>): INCONCLUSIVE**
+   bullet says what is missing. Never deleted; the next step is only
+   another verification, not another fix.
+7. **Keep entries short** — when a new round starts, the fixer condenses
+   every older round of that entry to one line `Round N: <what was done>
+   → <verdict, key number>` and keeps in full only: Problem, Evidence, the
+   latest Verification, and the current Done/To verify. Full reports of
+   automated rounds are kept in `.claude/bugfix-runs/` (git-ignored).
+
+Automated rounds: skill `/bugfix-loop` (`.claude/skills/bugfix-loop/`),
+agents `bugfix-fixer`, `bugfix-verifier`, `bugfix-decider`
+(`.claude/agents/`).
+
 B-numbers are never reused, so references elsewhere stay valid.
 
 ### B1. The same behaviour change is counted several times — FIXED (unverified)
@@ -236,33 +255,47 @@ B-numbers are never reused, so references elsewhere stay valid.
   `.git/reverted-fixes-2026-11-28.patch`. The bug is present again.
 - **Check (2026-11-28, separate agent):** reproduced: `-dry-run testdata/inventory` shows both ignored mutants of `inventory.go:36` (`return-zero`, `relational`) as `(covered)`; `WriteMutants` is `report.go:91-102`.
 
-### B9. `return-zero` still produces mutants that do not compile
-- **Evidence (reproduced):** `mutatest -v -mutators return-zero
-  ./internal/mutator` → 58 mutants, 3 `COMPILE_ERROR`:
-  `constbool.go:26:9` and `statements.go:23:9` (`return []Mutation{…} →
-  return nil`), `mutator.go:109:16` (`return nil, fmt.Errorf(…) →
-  return nil, nil`). The text report without `-v` does not show which.
-- **Cause (from the code, `dropsLastUse` in
-  `internal/mutator/returnzero.go`):**
-  1. *Assignments count as uses.* It counts every identifier in
-     `types.Info.Uses`, which includes assignment targets. A local that is
-     only re-assigned (`to = token.INC`) and read in the `return` looks
-     used elsewhere → "declared and not used".
-  2. *Imports are not considered.* `fmt.Errorf` as the last use of `fmt`
-     in the file → "imported and not used".
-- **Consequence:** breaks the rule "mutators only propose mutations that
-  compile" and wastes runs.
-- **Fix idea:** count only reads (skip LHS of assignments and `x++`), and
-  also count uses of imported package names per file (`*types.PkgName`).
-  Add `mutator_test.go` cases: last read after re-assignment, last use of
-  an import, import used elsewhere (must still mutate); edge cases:
-  dot/blank/renamed imports, read only inside a returned closure,
-  shadowing, multi-assignment, `pkg.T{}` in a type position. Make
-  `COMPILE_ERROR` mutants visible in the text report without `-v`.
-- **Note (2026-11-28):** an uncommitted fix along these lines was
-  **reverted** on the owner's order before it was verified; patch kept at
-  `.git/reverted-fixes-2026-11-28.patch`. The bug is present again.
-- **Check (2026-11-28, separate agent):** reproduced exactly: 58 mutants, 3 `COMPILE_ERROR` at the listed places. `dropsLastUse` is `returnzero.go:63-93` (counts all `Info.Uses` at 83-85; only `*types.Var` at 72, so package names are ignored). Without `-v` only `SURVIVED` is listed (`report.go:66`).
+### B9. `return-zero` still produces mutants that do not compile — PARTLY FIXED (~90 %, owner decision 2026-11-28)
+- **Problem:** `return-zero` replaced results so that the mutant did not
+  build ("declared and not used", "imported and not used", "X is not a
+  type"). Original repro: `-v -mutators return-zero ./internal/mutator` →
+  58 mutants, 3 `COMPILE_ERROR`.
+- **Status:** the owner stopped further rounds and accepts the current fix
+  as ~90 % solved. Causes 1 and 2 are fixed **and independently verified**;
+  cause 3 is fixed but **not verified**.
+- **Current fix (`internal/mutator/returnzero.go`):**
+  1. *Only reads count* (`dropsLastUse`, `prepareUses`, `reads`): plain
+     assignment targets (`x = …`, `(x) = …`, `:=` redeclarations,
+     `for k = range`) are not reads; `x++`, `x += 1`, `x.f = …` are (as
+     the compiler sees it). Counted per file.
+  2. *Imports count* (named, renamed via `*types.PkgName`, dot imports via
+     `countDotUse`): the last use of an import is never replaced.
+  3. *Zero value must still resolve:* `zeroValue` returns the objects its
+     text relies on (`T{}` → TypeName, `*new(X)` → universe `new` + type
+     parameter, `nil`/`false` → universe) and `Context.resolvesTo` checks
+     them with `LookupParent` at the return position; a shadowed name
+     (`token := …; return token` → `token{}`) skips the mutant.
+  Also: `COMPILE_ERROR` mutants are listed without `-v`
+  (`report.WriteText`); the test helper in `mutator_test.go` type-checks
+  every proposed mutation of every mutator.
+- **Evidence (latest):** `-v -mutators return-zero ./internal/mutator`:
+  58 mutants, compile error 0. `./internal/...` return-zero: 176 mutants,
+  0 compile errors (verified after causes 1–2; not re-run after cause 3).
+  Shadowing module: 14 mutants / 6 `COMPILE_ERROR` → 8 / 0; `-dry-run` of
+  `./internal/...` identical before/after cause 3 (no safe mutant lost).
+  `go test ./...` green.
+- **Remaining ~10 % (open):** cause 3 is unverified; `-mutators
+  return-zero ./internal/...` was not re-run after it; untested: results
+  inside `if`/`switch`/`for` init statements and `case` clauses (does
+  `Scope.Innermost` find the right scope?), packages with type errors
+  (incomplete scopes could miss a shadowing local), shadowing by a dot
+  import or a declaration in another file, aliases to own struct types
+  (`type A = S`).
+- **To verify (if picked up again):** rerun the repro and the broad
+  `./internal/...` run with a fresh binary; build a throwaway module with
+  the untested cases above and check for `COMPILE_ERROR`; compare
+  `-dry-run` old/new on a larger project — only shadowed zero values may
+  disappear.
 
 ### B10. Weak spots in mutatest's own tests
 - `runner.Run` and `coverage.RunBaseline` have no direct tests (reported
@@ -580,6 +613,13 @@ Decisions made in v0.3 (details in IDEA.md §10):
 
 Fixed after v0.3:
 
+- **`return-zero` produced mutants that did not compile (B9, ~90 %).**
+  Now only reads count (like the compiler), imports (named, renamed, dot)
+  are counted per file, and a zero value is only inserted if its names
+  are not shadowed at the return. `COMPILE_ERROR` mutants are listed
+  without `-v`. Better: `./internal/mutator` 3 → 0 compile errors, every
+  mutator test case is type-checked after mutation. Causes 1–2 verified,
+  cause 3 unverified; details and the open rest in B9.
 - **A file the selected tests never execute could abort the whole run.**
   Reported on a real project (`go 1.27.4`, one package with ~480 files):
   `mutatest: mutant: …/devicehomeconnect.go:453:36: method must have no
