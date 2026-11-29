@@ -118,7 +118,7 @@ and never run (`internal/mutant/ignore.go`).
 
 Only test packages that (transitively) import the package of the mutated file
 (from the `go list -deps -test` graph). With per-test coverage (`-per-test`,
-default on, v0.4) only the top-level tests whose own coverage contains the
+default on, v0.5) only the top-level tests whose own coverage contains the
 mutant run, and only in the packages that have such a test; see
 "Per-test coverage" in [DECISIONS.md](DECISIONS.md).
 
@@ -142,7 +142,7 @@ Each mutator has a stable ID (for config/filters/report).
 | `if-err` | disable `if err != nil { … }` (no `else`): `false && (err != nil)` | often important in Go |
 
 These are exactly the 12 mutators of `mutator.All()`. Planned, not
-implemented (TODO.md v0.4 #8): `unary` (`!x`→`x`, `-x`→`x`), `bitwise`
+implemented (TODO.md v0.5 #8): `unary` (`!x`→`x`, `-x`→`x`), `bitwise`
 (`&`↔`|`, `<<`↔`>>`), `const-string` (`"abc"`→`""`), `branch`
 (`break`↔`continue`).
 
@@ -220,10 +220,12 @@ mutatest [flags] -tests dirs | *_test.go files
   -v                  verbose output
 ```
 
-Planned, not implemented: `-diff ref` (only lines changed relative to a
-git ref, CI mode; TODO.md v0.4 #2); `-skip-failing` (top-level tests that
+Planned, not implemented: `-schemata` (compile all mutants of a
+package into one test binary once and select the mutant at run time;
+TODO.md v0.4 #1); `-diff ref` (only lines changed relative to a
+git ref, CI mode; TODO.md v0.5 #2); `-skip-failing` (top-level tests that
 already fail in the baseline are ignored for the whole run instead of
-aborting it; see §8 and TODO.md v0.4 #11). Further idea, not scheduled in
+aborting it; see §8 and TODO.md v0.5 #11). Further idea, not scheduled in
 TODO.md: `-exclude-mutators list`.
 
 Example:

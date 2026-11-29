@@ -26,7 +26,7 @@ IDEA.md/DECISIONS.md in the same step.
   `.claude/skills/<loop>/loop.sh`:
   - they may create local branches named exactly `loop-<Bxx>-round-<N>`
     (bugs, e.g. `loop-B9-round-2`) or `loop-<vX.Y-N>-round-<N>` (roadmap
-    items, e.g. `loop-v0.4-2-round-1`); round 1 starts from `master`, every
+    items, e.g. `loop-v0.5-2-round-1`); round 1 starts from `master`, every
     further round of the same bug/item from the previous round's branch;
   - it may commit the round's changes on that branch and push **only
     `loop-*` branches** to `origin` (never `master`, never `--force`, never
@@ -200,7 +200,7 @@ go test ./...
   entry with `.claude/skills/bugfix-loop/loop.sh entry <Bxx>` instead of
   loading all of TODO.md.
 - To implement a planned roadmap item of TODO.md automatically (e.g.
-  `v0.4-2`), use `/feature-loop` (`.claude/skills/feature-loop/SKILL.md`)
+  `v0.5-2`), use `/feature-loop` (`.claude/skills/feature-loop/SKILL.md`)
   with the agents `feature-implementer`, `feature-reviewer` (read-only) and
   `feature-recorder`: the recorder deletes a fully accepted item (and adds
   it to "Done"), and turns every finding or doubt of the reviewer into a
