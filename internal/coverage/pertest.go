@@ -38,6 +38,10 @@ type PerTestConfig struct {
 	Timeout  time.Duration // -test.timeout of one test (0: DefaultBaselineTimeout)
 	Workers  int           // tests run in parallel (<= 0: 1)
 	Env      []string      // extra environment variables (KEY=value) for go test -c
+	// Flags are the user's pass-through go test flags: the build flags go
+	// to go test -c, the test flags and test binary arguments to every run
+	// of the binary.
+	Flags gotest.Flags
 }
 
 // PackageTests is the per-test coverage of one test package.
@@ -169,7 +173,7 @@ func RunPerTest(ctx context.Context, cfg PerTestConfig) (*PerTest, error) {
 			return
 		}
 		bins[i] = bin
-		pd.Listed, pd.Err = listTests(ctx, bin, cfg.Packages[i].Dir, cfg.Run)
+		pd.Listed, pd.Err = listTests(ctx, bin, cfg.Packages[i].Dir, cfg.Run, cfg.Flags.BinaryArgs())
 	})
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -261,6 +265,7 @@ func buildTest(ctx context.Context, cfg PerTestConfig, pkg, bin string) error {
 	if cfg.Tags != "" {
 		args = append(args, "-tags", cfg.Tags)
 	}
+	args = append(args, cfg.Flags.Build...) // go test -c rejects test binary flags
 	args = append(args, pkg)
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = cfg.Dir
@@ -280,12 +285,12 @@ func buildTest(ctx context.Context, cfg PerTestConfig, pkg, bin string) error {
 // binary (benchmarks never run without -bench). A -run without "/" filters
 // top-level names exactly like -test.list does, so it narrows the list;
 // other patterns are applied by the runs themselves.
-func listTests(ctx context.Context, bin, dir, run string) ([]string, error) {
+func listTests(ctx context.Context, bin, dir, run string, extra []string) ([]string, error) {
 	pattern := "."
 	if run != "" && !strings.Contains(run, "/") {
 		pattern = run
 	}
-	cmd := exec.CommandContext(ctx, bin, "-test.list", pattern)
+	cmd := exec.CommandContext(ctx, bin, append([]string{"-test.list", pattern}, extra...)...)
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {
@@ -320,6 +325,7 @@ func runOne(ctx context.Context, cfg PerTestConfig, test2json, bin string, p Tes
 	if skip := SkipTests(cfg.Skip, others); skip != "" {
 		args = append(args, "-test.skip="+skip)
 	}
+	args = append(args, cfg.Flags.BinaryArgs()...) // last: may end with positional arguments
 	runCtx, cancel := context.WithTimeout(ctx, cfg.Timeout+time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, test2json, args...)

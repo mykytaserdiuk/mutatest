@@ -1079,6 +1079,86 @@ B-numbers are never reused, so references elsewhere stay valid.
   temporary files"; `go env GOVERSION` (toolchain check) still runs
   without `GOTMPDIR` (does not build).
 
+### B35. Internal test-binary flags such as `-test.gocoverdir` are not rejected after `--`: exit 0 with 0 mutants
+- **Found by:** review of v0.5-12, 2026-11-29, separate agent.
+- **Problem:** `checkBinaryArg` and `rejectedFlags` in
+  `internal/gotest/flags.go` only reject the names listed there.
+  `-test.gocoverdir` belongs to the coverage that mutatest controls itself
+  and slips through as an unknown flag to the test binary (before and
+  after `-args`).
+- **Evidence:** `mt-new testdata/calc/calc_test.go -- -args
+  -test.gocoverdir=$S/gcd` (directory exists): exit 0, "Mutants: 0
+  killed: 0 …", "Mutation score: n/a"; `covcounters.*` / `covmeta.*` land
+  outside the working directory. Same without `-args`. A non-existing
+  directory makes the baseline fail. Expected: exit 2 like for
+  `-test.coverprofile`.
+- **Consequence:** silent wrong result with exit 0; CI with `-threshold`
+  reports "n/a" instead of an error; files are written outside the working
+  directory.
+- **Fix idea:** add `gocoverdir` and `testlogfile` to `rejectedFlags`;
+  better reject every `-test.*` flag that cmd/go sets itself; add a table
+  case to `TestParseFlagsRejected`.
+
+### B36. `-tags ""` together with `-- -tags x` counts as "given twice" with a misleading message
+- **Found by:** review of v0.5-12, 2026-11-29, separate agent.
+- **Problem:** the conflict check uses `set["tags"]` in
+  `internal/cli/flags.go` (after `gotest.ParseFlags`), so an empty `-tags`
+  value counts as given.
+- **Evidence:** `mt-new -dry-run -tags "" testdata/buildtags -- -tags unit
+  -mode=e2e` → exit 2 "build tags given twice: -tags  and -tags after --".
+- **Consequence:** an empty `-tags` value set by a script blocks the
+  pass-through tags.
+- **Fix idea:** treat it as a conflict only when `o.tags != ""`, or show
+  the empty value in the message (`-tags ""`).
+
+### B37. (suspected) `-compiler`, `-toolexec`, `-buildmode`, `-gccgoflags` do not go to `go list`, so type checking may see different export data
+- **Found by:** review of v0.5-12, 2026-11-29, separate agent.
+- **Problem:** these build flags go only to `go test`; `go list -export`
+  compiles as well. With `-compiler=gccgo` or a code-changing `-toolexec`
+  the type check sees different export data than the test build.
+  DECISIONS.md (allow-list) justifies the list with "do not change files",
+  which does not hold for `-compiler`.
+- **Evidence:** not measured (no gccgo toolchain available); derived from
+  the allow-list in `internal/gotest/flags.go` and DECISIONS.md only.
+- **Consequence:** exotic; type-check errors or wrong mutants possible.
+- **Fix idea:** reject `-compiler`/`-gccgoflags` or pass them to `go list`;
+  document `-toolexec` in DECISIONS.md as a deliberate limit.
+
+### B38. README says the flags go "verbatim" to `go test`, but they are normalised and reordered
+- **Found by:** review of v0.5-12, 2026-11-29, separate agent.
+- **Problem:** README section "Passing flags to `go test` after `--`" says
+  "goes verbatim". DECISIONS.md is correct.
+- **Evidence:** fake-`go` log: `-tags unit` becomes `-tags=unit`, unknown
+  flags are placed after the package and `-args`.
+- **Consequence:** the user cannot find their own `go test` call literally
+  in the log.
+- **Fix idea:** README wording "passed through (normalised, sorted like
+  `go test` does)".
+
+### B39. Test gaps of v0.5-12 (timeout scaling, build flag in mutant run, `GOFLAGS`)
+- **Found by:** review of v0.5-12, 2026-11-29, separate agent.
+- **Problem:** (a) acceptance 4 only checks the flags listed in the item;
+  internal `-test.*` flags of cmd/go (`gocoverdir`, `testlogfile`) are
+  missing (see B35). (b) The timeout scaling with `-race` is measured only
+  manually (module `slow`, 1.4 s → ~10 s, survivors up to 10.7 s
+  `SURVIVED`, no `TIMEOUT`), no automatic test; a regression would go
+  unnoticed. (c) The build flag in the mutant run is shown in the E2E only
+  indirectly via NO_TESTS (the mutant in `unit.go` is `SURVIVED` anyway);
+  a mutant in `unit.go` that must be `KILLED` (e.g. const-num `return 10`)
+  would prove it directly. (d) Acceptance 6: `-dry-run -json -` already
+  prints a text list in HEAD, so the JSON comparison for `-dry-run` is
+  meaningless; only a real run with `-json -` checks it. (e) `GOFLAGS` is
+  not inspected (named openly in To verify, not assessed): e.g.
+  `GOFLAGS=-count=2` is not rejected.
+- **Evidence:** reviewer report of v0.5-12 (checks list and "Schwächen von
+  Acceptance / To verify"); no test for (b)/(c) in
+  `internal/pipeline/pipeline_test.go`.
+- **Consequence:** regressions in timeout scaling or in the build flag of
+  the mutant run would not fail the gate.
+- **Fix idea:** add an E2E test with a mutant in `unit.go` that must be
+  `KILLED`; a test (fake `go` or small module) that the automatic timeout
+  grows with a slowing flag; decide and document the `GOFLAGS` behaviour.
+
 ## v0.4 — planned
 
 Owner decision 2026-11-29: mutant schemata become v0.4; everything that
@@ -1330,64 +1410,6 @@ numbers, same rules; former `v0.4-N` = `v0.5-N`.
     counted as `KILLED`. Plus a same-named passing test in another package
     that must still run.
 
-### 12. Pass `go test` flags through after `--` (owner request 2026-11-29)
-- **Change:** everything after a standalone `--` is passed verbatim to
-  `go test`, e.g.
-  `mutatest -v ./... -- -tags unit -race -ldflags=-X=main.v=1`.
-  Before `--` the syntax stays as today (mutatest flags, then packages /
-  directories / `*_test.go` files). Today `--` is rejected: Go's `flag`
-  package stops at it and the rest ends up in the positional arguments,
-  which fails with "flags must come first" (`internal/cli/flags.go`).
-- **Better:** any `go test` / build flag a project needs (`-tags`,
-  `-race`, `-gcflags`, `-ldflags`, `-mod`, `-shuffle`, `-cpu`, test-binary
-  flags such as `-myflag=x`, …) works without mutatest having to mirror
-  each one as its own flag; command lines can be copied from the
-  project's normal `go test` call.
-- **Notes for the implementer:**
-  - Split the arguments at the first standalone `--` **before**
-    `fs.Parse`: left part as today, right part = pass-through list. Only
-    the exact token `--` separates; `--tags` (double dash, no space) stays
-    an ordinary flag as today. `--` with nothing after it is allowed
-    (empty list). Usage text and the error "flags must come first" should
-    mention `--`.
-  - The list must reach **every** `go test` call with the same content:
-    baseline/coverage (`internal/coverage/coverage.go`), per-test coverage
-    (`internal/coverage/pertest.go`), mutant runs (`internal/runner`) and
-    the `-schemata` builds. Put it after mutatest's own flags and before
-    the package list, never through a shell (CLAUDE.md).
-  - Build-affecting flags (`-tags`, `-gcflags`, `-ldflags`, `-asmflags`,
-    `-mod`, `-modfile`, `-race`, `-msan`, `-asan`, `-trimpath`, `-pgo`,
-    `-buildvcs`) must also go to `go list` in `internal/discover`,
-    otherwise discovery and type checking see a different set of files
-    than the tests (e.g. files behind `//go:build unit` would neither be
-    found nor mutated). Decide which flags are forwarded to `go list`
-    (allow-list of build flags) and record it in DECISIONS.md.
-  - Reject with a clear usage error (exit 2) the flags mutatest controls
-    itself, because they would break invariants or the `-json` parsing:
-    `-count`, `-json`, `-overlay`, `-timeout`, `-cover`, `-covermode`,
-    `-coverpkg`, `-coverprofile`, `-c`, `-o`, `-exec`, `-run`, `-skip`,
-    `-v`, `-list`, `-fuzz`, `-bench` (point the user to mutatest's own
-    `-run`, `-skip`, `-timeout` instead). Both forms `-x v` / `-x=v` and
-    `--x` must be recognised. Decide whether `-args` (test-binary flags)
-    is allowed and how it is checked.
-  - `-tags` both as mutatest flag and after `--`: either error or merge —
-    decide and document (DECISIONS.md); keep the existing `-tags` flag for
-    compatibility.
-  - The baseline timing that drives the automatic timeout runs with the
-    same pass-through flags (e.g. `-race` makes tests slower), so timeouts
-    scale automatically; verify this.
-  - Show the pass-through flags in `-v` output and in the JSON report
-    (e.g. `go_test_flags: [...]`) so runs stay reproducible.
-  - Docs: README flag table / usage example, IDEA.md §6 (CLI).
-  - Tests: `parseFlags` table cases (split at `--`, empty list, `--tags`
-    without separator, forbidden flags in both forms, `--` right after the
-    flags: `mutatest -- -tags unit` = default `./...`); an end-to-end case
-    with a `testdata/` module whose production and test file have
-    `//go:build unit`: without `-- -tags unit` no mutants there, with it
-    the file is mutated and the expected mutants are `KILLED`/`SURVIVED`;
-    a check (e.g. via `-log-out` or a fake `go`) that the flags reach the
-    baseline, per-test coverage and mutant runs, also with `-schemata`.
-
 ---
 
 ## Done
@@ -1412,6 +1434,7 @@ numbers, same rules; former `v0.4-N` = `v0.5-N`.
 
 | What | How it made the project better |
 |---|---|
+| v0.5-12: everything after a standalone `--` goes to `go test` (`mutatest -v ./... -- -tags unit -race`); new `internal/gotest/flags.go` (build/list/test/binary flag tables, rejected flags mutatest controls itself, `-args` allowed, `-tags` twice = error); build flags also reach `go list` (allow-list), all `go test` stages (baseline, per-test coverage, mutant runs, schema baseline) get the flags; `go test flags:` log line and `go_test_flags` in the JSON report; example module `testdata/buildtags`, E2E `TestRunGoTestFlags` | Projects that need `-tags`, `-race`, `-gcflags`, `-ldflags`, `-shuffle` or test-binary flags work without a mutatest flag for each; reviewer measured: flags reach every `go list`/`go test` call (also with `-schemata`), without `--` output byte-identical to HEAD, calc `-- -race` 22/16/5/1, automatic timeout scales with `-race`, gate PASS — verified 2026-11-29, separate agent; open: B35, B36, B37, B38, B39 |
 | v0.5-10: `-tests <dirs\|files>` replaces `-files`: a directory selects every test package below it, a `*_test.go` file its package and Test functions (∩ `-run`); mutatest mutates the main-module code those tests execute (any package) and runs only the selected tests per mutant; positional `*_test.go` = `-tests <file>`; wrong paths fail before discovery; `-files` removed; example module `testdata/split` | One obvious way to say "test my code with these tests"; a test folder needs no package pattern; wrong paths fail in ~0 s instead of after the baseline; calc (22 mutants, 77.3 %) and inventory (18, 62.5 %) results and `-dry-run` lists unchanged; gate PASS — verified 2026-11-29, separate agent; open: B18, B19, B20, B21, B22, B23, B24 |
 | B25 (unverified): `remove-call` skips standard-library logging calls (`log`/`log/slog`) by default; new flag `-skip-calls regexp` (full function name or callee text) for project loggers, `''` disables | Logging calls no longer produce always-surviving mutants; project loggers like `ctx.L` can be excluded — not yet verified by a separate agent |
 | B26 (unverified): no `*`↔`/` swap with constant ±1; no result mutations (`const-bool`, `const-num`, `return-zero`) in unexported functions whose results every caller discards | Fewer always-equivalent false gaps (6 of 62 survivors in the gobrain run were such cases) — not yet verified by a separate agent |

@@ -767,3 +767,84 @@ func TestRunSeparateTests(t *testing.T) {
 		t.Errorf("source tree was modified during the run")
 	}
 }
+
+// TestRunGoTestFlags runs testdata/buildtags with go test flags passed
+// through after "--": unit.go only builds with -tags unit (go list must get
+// it too), and every run of the test binary (baseline, test listing,
+// per-test coverage, mutant runs, schema builds) fails without -mode=e2e.
+func TestRunGoTestFlags(t *testing.T) {
+	if testing.Short() {
+		t.Skip("end-to-end test runs go test once per mutant")
+	}
+	dir, err := filepath.Abs(filepath.Join("..", "..", "testdata", "buildtags"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := hashTree(t, dir)
+	flags := func(args ...string) gotest.Flags {
+		f, err := gotest.ParseFlags(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	run := func(t *testing.T, f gotest.Flags, schemata bool) (map[string]runner.Status, string, error) {
+		var logs strings.Builder
+		entries, err := Run(context.Background(), Config{
+			Dir:         dir,
+			Mutators:    []string{"arith", "relational"},
+			Workers:     2,
+			PerTest:     true,
+			Schemata:    schemata,
+			GoTestFlags: f,
+			Logf:        func(format string, args ...any) { fmt.Fprintf(&logs, format+"\n", args...) },
+		})
+		got := make(map[string]runner.Status)
+		for _, e := range entries {
+			got[e.Mutant.RelFile+" "+e.Mutant.Mutator+" "+e.Mutant.Before] = e.Status
+		}
+		return got, logs.String(), err
+	}
+
+	t.Run("without flags the baseline fails", func(t *testing.T) {
+		if _, _, err := run(t, gotest.Flags{}, false); err == nil {
+			t.Fatal("baseline passed without -mode=e2e")
+		}
+	})
+	t.Run("without -tags unit", func(t *testing.T) {
+		got, _, err := run(t, flags("-mode=e2e"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]runner.Status{"plain.go arith a - b": runner.Killed}
+		if !maps.Equal(got, want) {
+			t.Errorf("outcomes:\n got  %v\n want %v", got, want)
+		}
+	})
+	want := map[string]runner.Status{
+		"plain.go arith a - b":      runner.Killed,
+		"unit.go relational x > 10": runner.Survived, // boundary 10 is never tested
+	}
+	for _, schemata := range []bool{false, true} {
+		t.Run(fmt.Sprintf("-tags unit schemata=%v", schemata), func(t *testing.T) {
+			got, logs, err := run(t, flags("-tags", "unit", "-mode", "e2e"), schemata)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !maps.Equal(got, want) {
+				t.Errorf("outcomes:\n got  %v\n want %v", got, want)
+			}
+			// The test binary runs of the per-test coverage got -mode=e2e:
+			// otherwise the package falls back to running all tests.
+			if strings.Contains(logs, "warning") || !strings.Contains(logs, "per-test coverage: 2 tests in 1 packages") {
+				t.Errorf("logs:\n%s", logs)
+			}
+			if schemata && !strings.Contains(logs, "running baseline tests with the schema build") {
+				t.Errorf("schema build not used:\n%s", logs)
+			}
+		})
+	}
+	if after := hashTree(t, dir); !maps.Equal(before, after) {
+		t.Error("source files were modified")
+	}
+}

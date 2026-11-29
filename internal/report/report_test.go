@@ -2,6 +2,7 @@ package report
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -46,7 +47,7 @@ func TestSummaryAndScore(t *testing.T) {
 func TestWriteJSON(t *testing.T) {
 	entries := []Entry{entry(runner.Killed, "a"), entry(runner.Survived, "a && b"), entry(runner.NoTests, "c")}
 	var b strings.Builder
-	if err := WriteJSON(&b, entries); err != nil {
+	if err := WriteJSON(&b, entries, nil); err != nil {
 		t.Fatal(err)
 	}
 	var got jsonReport
@@ -61,11 +62,28 @@ func TestWriteJSON(t *testing.T) {
 	}
 
 	b.Reset()
-	if err := WriteJSON(&b, nil); err != nil {
+	if err := WriteJSON(&b, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(b.String(), `"score": null`) || !strings.Contains(b.String(), `"no_tests": 0`) {
 		t.Errorf("empty report should have a null score:\n%s", b.String())
+	}
+	if strings.Contains(b.String(), "go_test_flags") {
+		t.Errorf("go_test_flags without pass-through flags:\n%s", b.String())
+	}
+
+	for _, flags := range [][]string{{"-tags", "unit", "-race"}, {}} {
+		b.Reset()
+		if err := WriteJSON(&b, entries, flags); err != nil {
+			t.Fatal(err)
+		}
+		var withFlags jsonReport
+		if err := json.Unmarshal([]byte(b.String()), &withFlags); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(withFlags.GoTestFlags, flags) || (len(flags) == 0) == strings.Contains(b.String(), "go_test_flags") {
+			t.Errorf("go_test_flags for %q:\n%s", flags, b.String())
+		}
 	}
 }
 

@@ -57,6 +57,8 @@ type Config struct {
 	// Env holds extra environment variables (KEY=value) for go test and
 	// the test binaries, e.g. the active mutant of a schema build.
 	Env []string
+	// Flags are the user's pass-through go test flags (after "--").
+	Flags gotest.Flags
 }
 
 // Limit bounds one mutant run.
@@ -93,7 +95,10 @@ func Run(ctx context.Context, cfg Config, overlayPath string, pkgs []string, lim
 	if cfg.Skip != "" {
 		args = append(args, "-skip", cfg.Skip)
 	}
+	before, after := cfg.Flags.GoTestArgs()
+	args = append(args, before...)
 	args = append(args, pkgs...)
+	args = append(args, after...)
 
 	cmd := exec.CommandContext(runCtx, "go", args...)
 	cmd.Dir = cfg.Dir

@@ -39,8 +39,8 @@ go build -o bin/mutatest ./cmd/mutatest
 ## Usage
 
 ```
-mutatest [flags] [packages | directories | *_test.go files]
-mutatest [flags] -tests dir,...  |  -tests x_test.go,...
+mutatest [flags] [packages | directories | *_test.go files] [-- go test flags]
+mutatest [flags] -tests dir,...  |  -tests x_test.go,...  [-- go test flags]
 ```
 
 | Argument | Meaning |
@@ -100,7 +100,7 @@ Flags must come **before** the arguments.
 |---|---|---|
 | `-run regexp` | | only run matching tests (with a test file: only matching tests from it) |
 | `-skip regexp` | | skip matching tests |
-| `-tags list` | | build tags for `go list` / `go test` |
+| `-tags list` | | build tags for `go list` / `go test` (kept for compatibility; or `-- -tags list`, not both) |
 | `-mutators list` | all | comma-separated mutator IDs, see below |
 | `-skip-calls regexp` | standard-library logging | `remove-call` leaves a call alone if the called function's full name (`log.Printf`, `(*log/slog.Logger).Info`, `(*example.com/m/ctx.Ctx).L`) or the callee text (`d.ctx.L`) matches; the value **replaces** the default, so to also skip a project logger append it to the default printed by `mutatest -h`, e.g. `-skip-calls '<default>|\.L$'`; `-skip-calls ''` removes every call |
 | `-tests list` | | the tests to run instead of positional arguments: directories (all test packages below) or `*_test.go` files, comma-separated; see [above](#choosing-tests-with--tests) |
@@ -141,6 +141,36 @@ mutatest -dry-run -mutators relational,logical ./...
 ```bash
 mutatest -workers 8 -json report.json -threshold 80 ./...
 ```
+
+```bash
+mutatest -v ./... -- -tags unit -race -ldflags=-X=main.v=1
+```
+
+### Passing flags to `go test` after `--`
+
+Everything after a standalone `--` goes verbatim to **every** `go test` run
+of mutatest — baseline, per-test coverage, mutant runs and `-schemata`
+builds — so the project's usual `go test` command line can be copied.
+Flags before `--` stay mutatest's own, followed by the packages.
+
+| Kind | Examples | Goes to |
+|---|---|---|
+| build flags that change files or the build | `-tags`, `-race`, `-msan`, `-asan`, `-gcflags`, `-ldflags`, `-asmflags`, `-mod`, `-modfile`, `-trimpath`, `-pgo`, `-buildvcs` | every `go test` and also `go list` (so files behind `//go:build unit` are found and mutated) |
+| other build flags | `-a`, `-p`, `-toolexec`, `-work`, `-x`, `-modcacherw`, … | every `go test` |
+| test flags | `-short`, `-cpu`, `-parallel`, `-shuffle`, `-failfast`, `-fullpath`, `-benchtime`, … | every test run (as `-test.name` when mutatest runs a test binary itself) |
+| test binary flags | unknown flags such as `-myflag=x`, everything after `-args` | the test binary, after the package list |
+
+Rejected with exit code 2, because mutatest controls them itself (both
+`-x` and `--x`, also as `-test.x` and after `-args`): `-count`, `-json`,
+`-overlay`, `-timeout` (use mutatest's `-timeout`, `-timeout-factor`,
+`-baseline-timeout`), `-run`, `-skip`, `-v` (use mutatest's), `-cover`,
+`-covermode`, `-coverpkg`, `-coverprofile`, `-c`, `-o`, `-exec`, `-list`,
+`-fuzz`, `-bench`, `-vet`, `-n`, `-C` and the profile/trace flags
+(`-cpuprofile`, `-memprofile`, `-blockprofile`, `-mutexprofile`, `-trace`,
+`-outputdir`, `-artifacts`). Package arguments after `--` are an error too.
+The flags are printed at the start of the run and stored in the JSON report
+as `go_test_flags`. Since the baseline runs with them, the automatic
+timeout scales with them (e.g. `-race`).
 
 Exit codes: `0` success, `1` error (e.g. failing baseline), `2` bad usage,
 `3` mutation score below `-threshold`.

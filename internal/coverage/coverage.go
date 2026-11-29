@@ -154,6 +154,7 @@ type BaselineConfig struct {
 	TmpDir   string        // where the profile is written
 	Timeout  time.Duration // go test -timeout (0: DefaultBaselineTimeout)
 	Env      []string      // extra environment variables (KEY=value) for go test
+	Flags    gotest.Flags  // the user's pass-through go test flags (after "--")
 }
 
 // Baseline is the outcome of a successful baseline run.
@@ -216,7 +217,10 @@ func RunBaseline(ctx context.Context, cfg BaselineConfig) (*Baseline, error) {
 	if cfg.Skip != "" {
 		args = append(args, "-skip", cfg.Skip)
 	}
+	before, after := cfg.Flags.GoTestArgs()
+	args = append(args, before...)
 	args = append(args, cfg.Patterns...)
+	args = append(args, after...)
 
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = cfg.Dir

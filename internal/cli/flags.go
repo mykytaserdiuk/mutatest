@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"mutatest/internal/coverage"
+	"mutatest/internal/gotest"
 	"mutatest/internal/mutator"
 	"mutatest/internal/pipeline"
 	"mutatest/internal/report"
@@ -38,6 +40,7 @@ type options struct {
 	keep            bool
 	verbose         bool
 	patterns        []string
+	goTest          gotest.Flags // pass-through go test flags after "--"
 }
 
 func parseFlags(args []string, stderr io.Writer) (options, error) {
@@ -66,8 +69,8 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	fs.BoolVar(&o.keep, "keep", false, "keep temporary mutant files for debugging")
 	fs.BoolVar(&o.verbose, "v", false, "verbose output: progress and all mutants")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), `usage: mutatest [flags] [packages | directories | *_test.go files]
-       mutatest [flags] -tests dir,...|x_test.go,...
+		fmt.Fprint(fs.Output(), `usage: mutatest [flags] [packages | directories | *_test.go files] [-- go test flags]
+       mutatest [flags] -tests dir,...|x_test.go,... [-- go test flags]
 
 Arguments (default ./...):
   ./pkg/...          package pattern, like go test
@@ -78,10 +81,22 @@ Arguments (default ./...):
 -tests picks the tests instead: every test package below a directory, or the
 Test functions of *_test.go files; mutated is the module code they execute.
 
-Flags must come before the arguments.
+Flags must come before the arguments. Everything after a standalone -- is
+passed to every go test run, e.g. -- -tags unit -race -ldflags=-X=main.v=1;
+build flags that change the files or the build (-tags, -race, -gcflags,
+-ldflags, -asmflags, -mod, -modfile, -msan, -asan, -trimpath, -pgo,
+-buildvcs) also go to go list, test binary arguments follow -args. Flags
+mutatest controls itself are rejected after --:
+`+wrapFlags(gotest.RejectedFlags(), 78)+`
 
 `)
 		fs.PrintDefaults()
+	}
+	// Split at the first standalone "--" before parsing: the flag package
+	// would stop there and leave the rest as positional arguments.
+	var passThrough []string
+	if i := slices.Index(args, "--"); i >= 0 {
+		args, passThrough = args[:i], args[i+1:]
 	}
 	if err := fs.Parse(args); err != nil {
 		return o, err
@@ -100,9 +115,17 @@ Flags must come before the arguments.
 	}
 	for _, p := range o.patterns {
 		if strings.HasPrefix(p, "-") {
-			return o, usageError(stderr, fmt.Errorf("flag %s after the packages; flags must come first", p))
+			return o, usageError(stderr, fmt.Errorf("flag %s after the packages; mutatest flags must come first, go test flags after --", p))
 		}
 	}
+	gt, err := gotest.ParseFlags(passThrough)
+	if err != nil {
+		return o, usageError(stderr, err)
+	}
+	if set["tags"] && gt.HasBuildFlag("tags") {
+		return o, usageError(stderr, fmt.Errorf("build tags given twice: -tags %s and -tags after --; use only one of them", o.tags))
+	}
+	o.goTest = gt
 	if len(o.patterns) == 0 && !set["tests"] {
 		o.patterns = []string{"./..."}
 	}
@@ -124,6 +147,33 @@ Flags must come before the arguments.
 		return o, usageError(stderr, fmt.Errorf("-skip-calls: %w", err))
 	}
 	return o, nil
+}
+
+// wrapFlags lists flag names as "-a, -b, …" in lines of at most width
+// characters, indented by two spaces.
+func wrapFlags(names []string, width int) string {
+	var b strings.Builder
+	line := 0
+	for i, n := range names {
+		item := "-" + n
+		if i < len(names)-1 {
+			item += ","
+		}
+		if line > 0 && line+1+len(item) > width {
+			b.WriteString("\n")
+			line = 0
+		}
+		if line == 0 {
+			b.WriteString("  ")
+			line = 2
+		} else {
+			b.WriteString(" ")
+			line++
+		}
+		b.WriteString(item)
+		line += len(item)
+	}
+	return b.String()
 }
 
 func usageError(stderr io.Writer, err error) error {
@@ -151,12 +201,16 @@ func (o options) config(stderr io.Writer) (pipeline.Config, error) {
 	if len(t.tests) > 0 {
 		logf("selected tests: %s", strings.Join(t.tests, ", "))
 	}
+	if len(o.goTest.Raw) > 0 {
+		logf("go test flags: %s", strings.Join(o.goTest.Raw, " "))
+	}
 	cfg := pipeline.Config{
 		Dir:           t.dir,
 		Patterns:      t.patterns,
 		Run:           t.run,
 		Skip:          o.skip,
 		Tags:          o.tags,
+		GoTestFlags:   o.goTest,
 		Mutators:      splitList(o.mutators),
 		SkipCalls:     &o.skipCalls,
 		TimeoutFactor: o.timeoutFactor,

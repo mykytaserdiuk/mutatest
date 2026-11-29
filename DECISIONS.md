@@ -382,3 +382,57 @@ this file is authoritative. What is done and what is open is tracked only in
   - **Reporting:** a summary line (switched / fallback per reason) on the
     console, `build:` in `_mutant.txt`; the JSON report and `-dry-run` are
     unchanged. The flag stays opt-in until accepted on a real project.
+- **go test flags after `--` (v0.5-12, 2026-11-29):** everything after the
+  first standalone `--` is passed through to go test instead of mirroring
+  each go test flag as a mutatest flag (`internal/gotest/flags.go`).
+  - **Split before `flag.Parse`:** only the exact token `--` separates
+    (`--tags` stays mutatest's `-tags`); `--` with nothing after it is an
+    empty list. A second `--` is rejected (go test would hand it to the
+    test binary; `-args` says that explicitly). Bare arguments before
+    `-args` are rejected: go test would read them as packages.
+  - **Sorted like go test does** (go 1.26 `cmd/go/internal/test/testflag.go`):
+    known build flags go to every go test call, also `go test -c` of the
+    per-test coverage; known test flags go before the package list and, when
+    mutatest runs a test binary itself (per-test coverage, `-test.list`),
+    as `-test.name=value`; unknown flags and everything after `-args` are
+    test binary arguments and go **after** the package list as
+    `-args …` (go test treats arguments after an unknown flag as test
+    binary arguments, so before the packages they would swallow the
+    package list; `go test -c` rejects unknown flags, so they never go
+    there). An unknown flag without `=` takes a following non-flag
+    argument as its value, as go test does. Known flags are normalised to
+    one `-name=value` token, so their position cannot change their meaning.
+  - **Allow-list for go list:** `-tags`, `-race`, `-msan`, `-asan` (select
+    files through build constraints; the last three add the `race`/`msan`/
+    `asan` tags), `-mod`, `-modfile` (module graph), `-gcflags`,
+    `-ldflags`, `-asmflags`, `-trimpath`, `-pgo`, `-buildvcs` (the export
+    data that type checking reads matches the test build, and go list
+    reuses the same build cache entries). Other build flags (`-a`, `-p`,
+    `-toolexec`, `-work`, `-x`, `-modcacherw`, `-compiler`, `-buildmode`,
+    …) only go to go test: they do not change which files a package has,
+    and `-x`/`-work` would only add noise to go list.
+  - **Rejected (exit 2), also as `--x`, `-test.x` and as `-test.x` after
+    `-args`:** the flags mutatest controls (`-count`, `-json`, `-overlay`,
+    `-timeout`, `-cover*`, `-c`, `-o`, `-exec`, `-run`, `-skip`, `-v`,
+    `-list`, `-fuzz`, `-bench`), and additionally `-vet` (mutants run with
+    `-vet=off`; a vet finding is not a killed mutant), `-n` (go test runs
+    nothing), `-C` (must be go's first flag; mutatest has its own `-C`) and
+    the profile/trace/artifact flags (`-cpuprofile`, `-memprofile`,
+    `-blockprofile`, `-mutexprofile`, `-trace`, `-outputdir`,
+    `-artifacts`): they write files per package, which parallel mutant
+    runs would overwrite, and go test refuses some of them for several
+    packages. Their rate settings (`-memprofilerate`, …) are harmless and
+    allowed.
+  - **`-args` allowed:** test binary flags are a main use case (a project's
+    `TestMain` may require them). After `-args` only `-test.x` forms of
+    rejected flags are checked; other arguments belong to the test binary
+    (its `-v` is not `-test.v`) and are passed unchecked.
+  - **`-tags` twice is an error, not a merge:** go itself does not merge
+    repeated `-tags` (the last one wins), so a merge would differ from the
+    copied go test command line and "last wins" would silently drop one.
+    The error is cheap to fix; mutatest's `-tags` stays for compatibility.
+  - **Reproducibility:** the list is printed at the start of the run
+    (`go test flags: …`) and written to the JSON report as
+    `go_test_flags` (as given; omitted without `--`, so existing reports
+    stay byte-identical). The baseline and the schema baseline run with the
+    same flags, so the automatic timeout scales with e.g. `-race`.

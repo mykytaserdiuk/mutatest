@@ -66,10 +66,18 @@ func Load(ctx context.Context, dir, tags string, patterns []string) (*Result, er
 
 // LoadEnv is Load with extra environment variables (KEY=value) for go list.
 func LoadEnv(ctx context.Context, dir, tags string, patterns, env []string) (*Result, error) {
+	return LoadFlags(ctx, dir, tags, nil, patterns, env)
+}
+
+// LoadFlags is LoadEnv with extra build flags for go list (the pass-through
+// build flags that change the files or the build, gotest.Flags.List), put
+// before the patterns.
+func LoadFlags(ctx context.Context, dir, tags string, flags, patterns, env []string) (*Result, error) {
 	args := []string{"list", "-e", "-json", "-deps", "-test", "-export"}
 	if tags != "" {
 		args = append(args, "-tags", tags)
 	}
+	args = append(args, flags...)
 	args = append(args, patterns...)
 
 	cmd := exec.CommandContext(ctx, "go", args...)

@@ -262,3 +262,73 @@ func TestConfigTests(t *testing.T) {
 		})
 	}
 }
+
+func TestParseFlagsPassThrough(t *testing.T) {
+	tests := []struct {
+		name     string
+		args     []string
+		patterns []string
+		raw      []string
+		build    []string
+		tags     string
+	}{
+		{name: "no --", args: []string{"./pkg"}, patterns: []string{"./pkg"}},
+		{name: "split at --", args: []string{"-v", "./pkg", "--", "-tags", "unit", "-race"}, patterns: []string{"./pkg"},
+			raw: []string{"-tags", "unit", "-race"}, build: []string{"-tags=unit", "-race"}},
+		{name: "empty list", args: []string{"./pkg", "--"}, patterns: []string{"./pkg"}, raw: []string{}},
+		{name: "-- right after the flags", args: []string{"-v", "--", "-tags", "unit"}, patterns: []string{"./..."},
+			raw: []string{"-tags", "unit"}, build: []string{"-tags=unit"}},
+		{name: "only --", args: []string{"--"}, patterns: []string{"./..."}, raw: []string{}},
+		{name: "--tags without separator is mutatest's -tags", args: []string{"--tags", "x", "./pkg"}, patterns: []string{"./pkg"}, tags: "x"},
+		{name: "-tags and other build flags after --", args: []string{"-tags", "x", "--", "-race"}, patterns: []string{"./..."},
+			raw: []string{"-race"}, build: []string{"-race"}, tags: "x"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			o, err := parseFlags(tt.args, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(o.patterns, tt.patterns) || !slices.Equal(o.goTest.Raw, tt.raw) || (o.goTest.Raw == nil) != (tt.raw == nil) ||
+				!slices.Equal(o.goTest.Build, tt.build) || o.tags != tt.tags {
+				t.Errorf("parseFlags(%q) = patterns %q, go test %+v, tags %q", tt.args, o.patterns, o.goTest, o.tags)
+			}
+		})
+	}
+
+	for _, bad := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--", "-count=2"}, "-count=1"},
+		{[]string{"--", "--json"}, "-json"},
+		{[]string{"--", "-timeout", "1s"}, "-timeout"},
+		{[]string{"--", "-run=X"}, "-run"},
+		{[]string{"-tags", "a", "--", "-tags", "b"}, "build tags given twice"},
+		{[]string{"-tags", "a", "--", "--tags=b"}, "build tags given twice"},
+		{[]string{"--", "./pkg"}, "packages go before --"},
+		{[]string{"./pkg", "-race"}, "go test flags after --"},
+	} {
+		var stderr strings.Builder
+		if _, err := parseFlags(bad.args, &stderr); err == nil || !strings.Contains(stderr.String(), bad.want) {
+			t.Errorf("parseFlags(%q) = %v, stderr %q, want %q", bad.args, err, stderr.String(), bad.want)
+		}
+	}
+
+	// The flags reach the pipeline configuration.
+	o, err := parseFlags([]string{"--", "-tags", "unit", "-mode=e2e"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log strings.Builder
+	cfg, err := o.config(&log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(cfg.GoTestFlags.List, []string{"-tags=unit"}) || !slices.Equal(cfg.GoTestFlags.Binary, []string{"-mode=e2e"}) {
+		t.Errorf("GoTestFlags = %+v", cfg.GoTestFlags)
+	}
+	if !strings.Contains(log.String(), "go test flags: -tags unit -mode=e2e") {
+		t.Errorf("log = %q", log.String())
+	}
+}

@@ -42,10 +42,13 @@ func DefaultWorkers() int {
 
 // Config describes one mutation testing run.
 type Config struct {
-	Dir           string        // directory inside the module to test
-	Patterns      []string      // package patterns (default ./...)
-	Run, Skip     string        // like go test -run / -skip
-	Tags          string        // build tags
+	Dir       string   // directory inside the module to test
+	Patterns  []string // package patterns (default ./...)
+	Run, Skip string   // like go test -run / -skip
+	Tags      string   // build tags
+	// GoTestFlags are the user's go test flags after "--", passed through
+	// to every go test run (and the build flags of List to go list).
+	GoTestFlags   gotest.Flags
 	Mutators      []string      // mutator IDs (empty: all)
 	TimeoutFactor float64       // automatic test timeout = factor × test time of the affected packages
 	Timeout       time.Duration // fixed per-mutant test timeout; overrides TimeoutFactor
@@ -107,7 +110,7 @@ func Run(ctx context.Context, cfg Config) ([]report.Entry, error) {
 			return nil, err
 		}
 	}
-	rc := runner.Config{Dir: s.dir, Tags: cfg.Tags, Run: cfg.Run, Skip: cfg.Skip, Env: s.ws.Env()}
+	rc := runner.Config{Dir: s.dir, Tags: cfg.Tags, Run: cfg.Run, Skip: cfg.Skip, Env: s.ws.Env(), Flags: cfg.GoTestFlags}
 	if cfg.Schemata {
 		if err := s.prepareSchemata(ctx, rc); err != nil {
 			return nil, err
@@ -300,7 +303,7 @@ func open(ctx context.Context, cfg Config) (_ *session, err error) {
 	}()
 
 	cfg.logf("discovering packages…")
-	res, err := discover.LoadEnv(ctx, dir, cfg.Tags, patterns, ws.Env())
+	res, err := discover.LoadFlags(ctx, dir, cfg.Tags, cfg.GoTestFlags.List, patterns, ws.Env())
 	if err != nil {
 		return nil, err
 	}
@@ -320,6 +323,7 @@ func open(ctx context.Context, cfg Config) (_ *session, err error) {
 		TmpDir:   ws.Dir(),
 		Timeout:  cfg.BaseTimeout,
 		Env:      ws.Env(),
+		Flags:    cfg.GoTestFlags,
 	}
 	s.base, err = coverage.RunBaseline(ctx, baseCfg)
 	var baseErr *coverage.BaselineError
@@ -505,6 +509,7 @@ func (s *session) perTestCoverage(ctx context.Context, workers int) error {
 		Timeout:  s.cfg.BaseTimeout,
 		Workers:  workers,
 		Env:      s.ws.Env(),
+		Flags:    s.cfg.GoTestFlags,
 	})
 	if err != nil {
 		return fmt.Errorf("pipeline: per-test coverage: %w", err)

@@ -101,7 +101,7 @@ func (p pipeWriter) Write(b []byte) (int, error) {
 // writes the JSON report if requested.
 func writeReports(stdout io.Writer, entries []report.Entry, opts options) error {
 	if opts.jsonPath == "-" {
-		return report.WriteJSON(stdout, entries)
+		return report.WriteJSON(stdout, entries, opts.goTest.Raw)
 	}
 	if err := report.WriteText(stdout, entries, opts.verbose); err != nil {
 		return err
@@ -113,7 +113,7 @@ func writeReports(stdout io.Writer, entries []report.Entry, opts options) error 
 	if err != nil {
 		return err
 	}
-	if err := report.WriteJSON(f, entries); err != nil {
+	if err := report.WriteJSON(f, entries, opts.goTest.Raw); err != nil {
 		f.Close()
 		return err
 	}

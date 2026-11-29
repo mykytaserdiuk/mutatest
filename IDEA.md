@@ -231,11 +231,11 @@ Distinguishing test failures from compile errors: use `go test -json`
 ## 6. CLI
 
 Implemented flags (source of truth: `internal/cli/flags.go`; flags must
-come before the arguments):
+come before the arguments, go test flags after a standalone `--`):
 
 ```
-mutatest [flags] [packages | directories | *_test.go files]
-mutatest [flags] -tests dirs | *_test.go files
+mutatest [flags] [packages | directories | *_test.go files] [-- go test flags]
+mutatest [flags] -tests dirs | *_test.go files [-- go test flags]
 
   ./pkg/...           package pattern, like go test
   path/to/dir         the package in that directory (in whatever module it lives)
@@ -270,7 +270,20 @@ mutatest [flags] -tests dirs | *_test.go files
   -dry-run            only list mutants, run nothing
   -keep               keep temporary mutant files (debugging)
   -v                  verbose output
+  -- flags            passed to every go test run (baseline, per-test coverage,
+                      mutants, schema builds); file-selecting build flags also
+                      to go list; flags mutatest controls are rejected
 ```
+
+Pass-through after `--` (`internal/gotest/flags.go`): the arguments are
+split at the first standalone `--` before mutatest's flags are parsed and
+sorted like go test does: known build flags (all go test calls, a fixed
+allow-list also go list), known test flags (before the package list; as
+`-test.name=value` when mutatest runs a test binary itself), and test
+binary arguments (unknown flags, everything after `-args`) after the
+package list. Every known flag is normalised to one `-name=value` token.
+Flags that would break an invariant or the `-json` parsing are rejected
+(exit 2). Rationale and lists: DECISIONS.md.
 
 Planned, not implemented: `-diff ref` (only lines changed relative to a
 git ref, CI mode; TODO.md v0.5 #2); `-skip-failing` (top-level tests that

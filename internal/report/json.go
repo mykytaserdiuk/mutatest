@@ -7,8 +7,11 @@ import (
 
 // JSON report format (stable, for CI and other tools).
 type jsonReport struct {
-	Summary jsonSummary  `json:"summary"`
-	Mutants []jsonMutant `json:"mutants"`
+	// GoTestFlags are the pass-through go test flags (after "--") as
+	// given, so the run can be reproduced; omitted if there were none.
+	GoTestFlags []string     `json:"go_test_flags,omitempty"`
+	Summary     jsonSummary  `json:"summary"`
+	Mutants     []jsonMutant `json:"mutants"`
 }
 
 type jsonSummary struct {
@@ -39,9 +42,11 @@ type jsonMutant struct {
 }
 
 // WriteJSON writes all entries and the summary as indented JSON.
-func WriteJSON(w io.Writer, entries []Entry) error {
+// goTestFlags are the pass-through go test flags of the run (may be nil).
+func WriteJSON(w io.Writer, entries []Entry, goTestFlags []string) error {
 	s := Summarize(entries)
 	r := jsonReport{
+		GoTestFlags: goTestFlags,
 		Summary: jsonSummary{
 			Total:        s.Total,
 			Killed:       s.Killed,
