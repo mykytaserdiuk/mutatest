@@ -115,6 +115,7 @@ Flags must come **before** the arguments.
 | `-workers N` | half the CPUs | mutants tested in parallel |
 | `-json file` | | also write a JSON report; `-json -` prints JSON instead of text |
 | `-threshold P` | | exit with code 3 if the mutation score is below P percent |
+| `-diff ref` | | only mutate lines changed relative to the git ref (`git diff <ref>` of the working tree, plus untracked files), e.g. `origin/master`; the other mutants are only counted; see [below](#only-changed-lines--diff) |
 | `-dry-run` | | list the mutants without running them |
 | `-keep` | | keep the temporary mutant files (debugging) |
 | `-v` | | show progress and every mutant, not only survivors and compile errors |
@@ -137,6 +138,36 @@ mutatest -v internal/parser/parser_test.go
 ```bash
 mutatest -dry-run -mutators relational,logical ./...
 ```
+
+### Only changed lines (`-diff`)
+
+In CI or before a review, `-diff <ref>` restricts the mutants to the lines
+that changed relative to a git ref:
+
+```bash
+mutatest -diff origin/master ./...
+```
+
+- The changed lines come from `git diff --unified=0 <ref>` run in the
+  module's repository: the working tree (committed, staged and unstaged
+  changes) against `<ref>`. Untracked files that are not ignored count as
+  changed completely. `<ref>` is any revision git accepts (`HEAD~3`,
+  `v1.2.0`, `origin/master...HEAD` for "since the merge base"); it must not
+  start with `-`. mutatest only reads git, it never changes the repository.
+- A mutant is kept if any line of the code it replaces changed. A hunk that
+  only deletes lines changes no remaining line, and a file that was only
+  renamed has no changed lines.
+- Everything else (baseline, coverage, statuses) works as without `-diff`;
+  the tests still run in full for the baseline. Mutants on unchanged lines
+  are dropped before any mutant runs: they are not listed (also not by
+  `-dry-run`), not in `Mutants:` and not in the score. Their number is
+  printed separately — `Outside the diff to origin/master: 57 (not run, not
+  in the score)` in the text report, `summary.diff` = `{"ref": …,
+  "outside": 57}` in the JSON report, and as a progress line on stderr
+  (also with `-dry-run`). The score therefore judges the tests of the
+  changed code only.
+- An unknown ref or a module outside a git work tree stops mutatest before
+  the baseline runs.
 
 ```bash
 mutatest -workers 8 -json report.json -threshold 80 ./...
@@ -412,7 +443,8 @@ stderr and exits with code `3` (other failures use `1`). If no mutant was
 tested at all, the score is `n/a` and the threshold does not fail the run.
 In the JSON report the score is `summary.score` (`null` when `n/a`); the
 counts per status are `summary.killed`, …, `summary.skipped` and
-`summary.no_tests`.
+`summary.no_tests`. With `-diff` the score covers only the changed lines;
+`summary.diff.outside` counts the mutants left out.
 
 ## What is never mutated
 

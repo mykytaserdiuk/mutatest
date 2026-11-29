@@ -34,6 +34,7 @@ type options struct {
 	perTest         bool
 	schemata        bool
 	logOut          string
+	diff            string
 	dryRun          bool
 	keep            bool
 	verbose         bool
@@ -62,6 +63,7 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	fs.BoolVar(&o.schemata, "schemata", false, "compile each package once with all switchable mutants (mutant schemata) and select the mutant per run via MUTATEST_MUTANT; the others keep one build each")
 	fs.BoolVar(&o.testOutput, "test-output", false, "print test output (of a failing baseline) to the console; hidden by default")
 	fs.StringVar(&o.logOut, "log-out", "", "write the output of every test run to this directory, one file per test")
+	fs.StringVar(&o.diff, "diff", "", "only mutate lines changed relative to this git ref (git diff <ref> of the working tree, plus untracked files), e.g. origin/master; the other mutants are only counted")
 	fs.BoolVar(&o.dryRun, "dry-run", false, "list mutants without running them")
 	fs.BoolVar(&o.keep, "keep", false, "keep temporary mutant files for debugging")
 	fs.BoolVar(&o.verbose, "v", false, "verbose output: progress and all mutants")
@@ -119,6 +121,10 @@ Flags must come before the arguments.
 		return o, usageError(stderr, errors.New("-workers must be at least 1"))
 	case o.threshold < 0 || o.threshold > 100:
 		return o, usageError(stderr, errors.New("-threshold must be between 0 and 100"))
+	case set["diff"] && strings.TrimSpace(o.diff) == "":
+		return o, usageError(stderr, errors.New("-diff needs a git ref, e.g. -diff origin/master"))
+	case strings.HasPrefix(o.diff, "-"):
+		return o, usageError(stderr, fmt.Errorf("-diff %s: a git ref must not start with '-'", o.diff))
 	}
 	if _, err := regexp.Compile(o.skipCalls); err != nil {
 		return o, usageError(stderr, fmt.Errorf("-skip-calls: %w", err))
@@ -168,6 +174,7 @@ func (o options) config(stderr io.Writer) (pipeline.Config, error) {
 		Uncovered:     o.uncovered,
 		PerTest:       o.perTest,
 		Schemata:      o.schemata,
+		Diff:          o.diff,
 		Logf:          logf,
 	}
 	if o.verbose {

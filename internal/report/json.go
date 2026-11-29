@@ -21,6 +21,14 @@ type jsonSummary struct {
 	Skipped      int      `json:"skipped"`
 	NoTests      int      `json:"no_tests"`
 	Score        *float64 `json:"score"` // percent; null if no mutant was tested
+	// Diff is present only with -diff: the ref and the number of mutants
+	// on unchanged lines (not in "mutants", not in the score).
+	Diff *jsonDiff `json:"diff,omitempty"`
+}
+
+type jsonDiff struct {
+	Ref     string `json:"ref"`
+	Outside int    `json:"outside"`
 }
 
 type jsonMutant struct {
@@ -38,8 +46,9 @@ type jsonMutant struct {
 	LogDir      string `json:"log_dir,omitempty"`
 }
 
-// WriteJSON writes all entries and the summary as indented JSON.
-func WriteJSON(w io.Writer, entries []Entry) error {
+// WriteJSON writes all entries and the summary as indented JSON. diff is
+// nil without -diff.
+func WriteJSON(w io.Writer, entries []Entry, diff *Diff) error {
 	s := Summarize(entries)
 	r := jsonReport{
 		Summary: jsonSummary{
@@ -56,6 +65,9 @@ func WriteJSON(w io.Writer, entries []Entry) error {
 	}
 	if score, ok := s.Score(); ok {
 		r.Summary.Score = &score
+	}
+	if diff != nil {
+		r.Summary.Diff = &jsonDiff{Ref: diff.Ref, Outside: diff.Outside}
 	}
 	for i, e := range entries {
 		m := e.Mutant

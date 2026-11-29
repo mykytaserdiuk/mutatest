@@ -3,6 +3,7 @@
 package pipeline
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 
 	"mutatest/internal/coverage"
 	"mutatest/internal/discover"
+	"mutatest/internal/gitdiff"
 	"mutatest/internal/gotest"
 	"mutatest/internal/mutant"
 	"mutatest/internal/mutator"
@@ -64,6 +66,14 @@ type Config struct {
 	// mutants and activates one mutant per run through an environment
 	// variable instead of building every mutant (see package schema).
 	Schemata bool
+	// Diff keeps only the mutants on lines changed relative to this git
+	// ref (`git diff <ref>` of the working tree, plus untracked files);
+	// "" mutates everything. The others are dropped before any mutant
+	// runs and only counted (OnDiff).
+	Diff string
+	// OnDiff is called once with the number of mutants Diff dropped,
+	// before List/Run return them. May be nil.
+	OnDiff func(outside int)
 
 	Logf func(format string, args ...any) // progress messages; may be nil
 	// OnResult is called after each mutant, in completion order, never
@@ -285,6 +295,15 @@ func open(ctx context.Context, cfg Config) (_ *session, err error) {
 		}
 	}
 
+	// -diff is checked first: a wrong ref must not cost a baseline run.
+	var changes *gitdiff.Changes
+	if cfg.Diff != "" {
+		if changes, err = gitdiff.Load(ctx, dir, cfg.Diff); err != nil {
+			return nil, err
+		}
+		cfg.logf("-diff %s: %d changed or untracked files in the repository", cfg.Diff, changes.Files())
+	}
+
 	// The workspace exists before the first go command that builds: its
 	// GOTMPDIR takes the go-build* directories of go commands killed by
 	// SIGINT (B34).
@@ -372,7 +391,31 @@ func open(ctx context.Context, cfg Config) (_ *session, err error) {
 		}
 		s.sources[m.File] = src
 	}
+	if changes != nil {
+		var outside int
+		s.mutants, outside = inDiff(s.mutants, s.sources, changes)
+		cfg.logf("-diff %s: %d mutants on changed lines, %d outside the diff (not run, not in the score)", cfg.Diff, len(s.mutants), outside)
+		if cfg.OnDiff != nil {
+			cfg.OnDiff(outside)
+		}
+	}
 	return s, nil
+}
+
+// inDiff keeps the mutants whose replaced range touches a changed line and
+// returns them with the number of dropped ones. Lines are counted in the
+// raw source (srcs), so //line directives do not shift them.
+func inDiff(mutants []mutant.Mutant, srcs map[string][]byte, c *gitdiff.Changes) ([]mutant.Mutant, int) {
+	var kept []mutant.Mutant
+	for _, m := range mutants {
+		src := srcs[m.File]
+		from := 1 + bytes.Count(src[:min(m.Offset, len(src))], []byte("\n"))
+		to := from + strings.Count(m.Original, "\n")
+		if c.Contains(m.File, from, to) {
+			kept = append(kept, m)
+		}
+	}
+	return kept, len(mutants) - len(kept)
 }
 
 // initOnly removes from prof (a profile of the test binaries of baseCfg)

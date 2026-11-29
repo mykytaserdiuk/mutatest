@@ -60,10 +60,18 @@ func (s Summary) Score() (score float64, ok bool) {
 	return 100 * float64(detected) / float64(total), true
 }
 
+// Diff describes a run restricted to the lines changed relative to a git
+// ref (-diff). Outside counts the mutants on unchanged lines: they were
+// dropped before running and are in neither the entries nor the score.
+type Diff struct {
+	Ref     string
+	Outside int
+}
+
 // WriteText writes a human-readable report. Surviving mutants, compile
 // errors and mutants no test ran against are always listed; all other
-// mutants only when verbose is set.
-func WriteText(w io.Writer, entries []Entry, verbose bool) error {
+// mutants only when verbose is set. diff is nil without -diff.
+func WriteText(w io.Writer, entries []Entry, verbose bool, diff *Diff) error {
 	tw := newTable(w)
 	for _, e := range entries {
 		// Survivors are test gaps; a compile error is a mutatest bug (every
@@ -84,6 +92,11 @@ func WriteText(w io.Writer, entries []Entry, verbose bool) error {
 	if _, err := fmt.Fprintf(w, "\nMutants: %d  killed: %d  survived: %d  timeout: %d  compile error: %d  not covered: %d  skipped: %d  no tests: %d\n",
 		s.Total, s.Killed, s.Survived, s.Timeout, s.CompileError, s.NotCovered, s.Skipped, s.NoTests); err != nil {
 		return err
+	}
+	if diff != nil {
+		if _, err := fmt.Fprintf(w, "Outside the diff to %s: %d (not run, not in the score)\n", diff.Ref, diff.Outside); err != nil {
+			return err
+		}
 	}
 	if score, ok := s.Score(); ok {
 		_, err := fmt.Fprintf(w, "Mutation score: %.1f %%\n", score)

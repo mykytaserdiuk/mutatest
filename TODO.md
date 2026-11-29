@@ -1079,6 +1079,88 @@ B-numbers are never reused, so references elsewhere stay valid.
   temporary files"; `go env GOVERSION` (toolchain check) still runs
   without `GOTMPDIR` (does not build).
 
+### B35. `-diff`: changed files with a space in the name are never recognised
+- **Found by:** review of v0.5-2, 2026-11-29, separate agent (F1).
+- **Problem:** if a file name contains a space, git appends a TAB to the
+  `+++ b/<name>` header line. `Parse` takes the name including that TAB
+  (`internal/gitdiff/gitdiff.go:155-156`, `cur = name[2:]`), so the key never
+  matches the real path.
+- **Evidence:** raw output of `git diff --unified=0 … HEAD -- "sp ä.go"` ends
+  with `+++ b/sp ä.go<TAB>`. In the reviewer's throwaway module m1,
+  `mt-new -dry-run -diff HEAD` lists only `a.go:8`, nothing for
+  `sp ä.go:4` (changed line 4), although the log counts "2 changed … files".
+  The quoted-name case in `TestParse` is hand-written and has no TAB.
+- **Consequence:** changed code is silently counted as unchanged, without a
+  warning.
+- **Fix idea:** strip a trailing `\t` from the `+++` line. Add a `TestLoad`
+  case with real git and a file name containing a space.
+
+### B36. `-diff A...B` / `A..B` do not compare against the working tree
+- **Found by:** review of v0.5-2, 2026-11-29, separate agent (F2).
+- **Problem:** README (line 155) and `TestDiffFlag` recommend
+  `origin/master...HEAD`. For range refs git compares merge-base with B, so
+  the line numbers belong to B, not to the files that are mutated.
+  Untracked files are added on top anyway.
+- **Evidence:** module m1 with 3 inserted lines in the working tree:
+  `-diff HEAD~1...HEAD` gives "0 mutants on changed lines, 15 outside";
+  `-diff HEAD~1` correctly gives `a.go:11` (2 mutants).
+- **Consequence:** locally, with uncommitted changes, wrong lines are
+  selected or changed lines are missing. The documented statement "the
+  working tree … against `<ref>`" is false for range refs.
+- **Fix idea:** reject range refs, or resolve `A...B` with `git merge-base`
+  and then compare against the working tree. Adjust docs and test.
+
+### B37. `-diff`: the git setting `diff.interHunkContext` changes the result
+- **Found by:** review of v0.5-2, 2026-11-29, separate agent (F3).
+- **Problem:** the fixed git options lack `--inter-hunk-context=0`.
+  DECISIONS.md claims the user configuration cannot change the format. With
+  the setting, git merges hunks and unchanged lines in between count as
+  changed (`internal/gitdiff/gitdiff.go:70-73`).
+- **Evidence:** `git -C m1 config diff.interHunkContext 10`, then
+  `-dry-run -diff HEAD~1`: 4 mutants including the unchanged `a.go:7`
+  (`return a + b`); without the setting 2. Raw output shows hunk
+  `@@ -3,6 +3,9 @@` with context lines.
+- **Consequence:** too many mutants are added; the score is no longer the
+  score of the changed lines.
+- **Fix idea:** add `--inter-hunk-context=0`. Additionally count only `+`
+  lines in `Parse` instead of the length from the hunk header. Test with
+  `-c diff.interHunkContext=…`.
+
+### B38. README: the previous example now sits in the new "Only changed lines" section
+- **Found by:** review of v0.5-2, 2026-11-29, separate agent (F4).
+- **Problem:** the new section "Only changed lines" was inserted before the
+  block `mutatest -workers 8 -json report.json -threshold 80 ./...`, which
+  belongs to the examples before it.
+- **Evidence:** README.md:142-177 — the example and the exit codes now stand
+  under `-diff`.
+- **Consequence:** the reader attributes the example to `-diff`.
+- **Fix idea:** move the section behind the exit codes.
+
+### B39. (suspected) `-diff`: pure deletions produce no mutants, so a deleting pull request is "n/a"
+- **Found by:** review of v0.5-2, 2026-11-29, separate agent (F5).
+- **Problem:** when only code is deleted (e.g. a check), no remaining line
+  counts as changed, not even the neighbouring one. This is documented, but
+  in CI it is a gap: the behaviour change stays untested.
+- **Evidence:** `TestParse` case "pure deletion" and README:157-159. Not yet
+  measured: how often this hides a real behaviour change on a realistic pull
+  request.
+- **Consequence:** a pull request that only deletes reports "n/a" and
+  `-threshold` does not trigger.
+- **Fix idea:** optionally mark the lines around a deletion, or print a
+  notice. An entry in DECISIONS.md is enough for now.
+
+### B40. `-dry-run -diff`: the outside count appears only on stderr
+- **Found by:** review of v0.5-2, 2026-11-29, separate agent (F6).
+- **Problem:** Acceptance 1 names `-dry-run` together with the outside count.
+  In a dry run there is only the progress line on stderr; neither the list
+  nor JSON contains the number, because `-dry-run` ignores `-json` (as
+  before).
+- **Evidence:** `-dry-run -diff HEAD testdata/inventory`: 0 listed, stderr
+  line "18 outside"; stdout has no count.
+- **Consequence:** a script evaluating stdout does not see the number.
+- **Fix idea:** make the acceptance precise, or print a footer line in the
+  dry run.
+
 ## v0.4 — planned
 
 Owner decision 2026-11-29: mutant schemata become v0.4; everything that
@@ -1222,14 +1304,6 @@ numbers, same rules; former `v0.4-N` = `v0.5-N`.
     (F1). To verify correctly states the gate failure pre-exists, but the
     gate stays red. The tests in the diff cover selection, fallback,
     subtest `-run` and package fallback, but not F1/F2.
-
-### 2. `-diff <ref>`: only mutate changed lines
-- **Change:** `git diff --unified=0 <ref>` → changed line ranges per file;
-  mutants outside them are skipped (not generated).
-- **Better:** makes mutatest practical in CI / pull requests: minutes
-  instead of a full run, and feedback focused on the code under review.
-- **Notes:** read-only git use only (see the git rules in CLAUDE.md). Count
-  skipped mutants separately so the score stays honest.
 
 ### 3. Incremental result cache
 - **Change:** cache each mutant's status keyed by hash(mutated file content,
@@ -1416,6 +1490,7 @@ numbers, same rules; former `v0.4-N` = `v0.5-N`.
 | B25 (unverified): `remove-call` skips standard-library logging calls (`log`/`log/slog`) by default; new flag `-skip-calls regexp` (full function name or callee text) for project loggers, `''` disables | Logging calls no longer produce always-surviving mutants; project loggers like `ctx.L` can be excluded — not yet verified by a separate agent |
 | B26 (unverified): no `*`↔`/` swap with constant ±1; no result mutations (`const-bool`, `const-num`, `return-zero`) in unexported functions whose results every caller discards | Fewer always-equivalent false gaps (6 of 62 survivors in the gobrain run were such cases) — not yet verified by a separate agent |
 | B27 (unverified): automatic timeout from the baseline time of the per-test selected tests instead of the whole package; note for slow suites | A hanging mutant in a fast test no longer waits 5× the slowest test of the package (demo: 32 s → 15 s) — not yet verified by a separate agent |
+| v0.5-2: `-diff <ref>` mutates only changed lines: new package `internal/gitdiff` (`git diff --unified=0 <ref>` plus untracked non-ignored files as fully changed); mutants outside the changed lines are dropped and counted separately (text line `Outside the diff to <ref>: N`, JSON `summary.diff {ref, outside}`, score `n/a`/`null` when nothing is left); unknown ref / no git work tree fails before the baseline; without `-diff` nothing changes | Practical for CI and pull requests: feedback and score only for the code under review, and the skipped mutants are visible instead of silently hidden; calc (22 mutants, 77.3 %) and inventory (18, 62.5 %) identical with the old and new binary, `-diff HEAD` on a clean tree 0 mutants / 22 resp. 18 outside, `-schemata -diff HEAD~1` works; gate PASS — verified 2026-11-29, separate agent; open: B35, B36, B37, B38, B39, B40 |
 
 ### `-files` filter (owner request 2026-11-29, outside the roadmap; not reviewed by a separate agent) — REMOVED in v0.5-10
 - **Removed:** the flag no longer exists (`-files x.go` fails with "flag
