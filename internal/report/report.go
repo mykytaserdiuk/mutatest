@@ -21,7 +21,7 @@ type Entry struct {
 
 // Summary counts entries per status.
 type Summary struct {
-	Total, Killed, Survived, Timeout, CompileError, NotCovered, Skipped, NoTests int
+	Total, Killed, Survived, Timeout, CompileError, NotCovered, Skipped, NoTests, Error int
 }
 
 // Summarize counts the entries per status.
@@ -43,6 +43,8 @@ func Summarize(entries []Entry) Summary {
 			s.Skipped++
 		case runner.NoTests:
 			s.NoTests++
+		case runner.Error:
+			s.Error++
 		}
 	}
 	return s
@@ -61,15 +63,16 @@ func (s Summary) Score() (score float64, ok bool) {
 }
 
 // WriteText writes a human-readable report. Surviving mutants, compile
-// errors and mutants no test ran against are always listed; all other
-// mutants only when verbose is set.
+// errors, mutants no test ran against and errors are always listed; all
+// other mutants only when verbose is set.
 func WriteText(w io.Writer, entries []Entry, verbose bool) error {
 	tw := newTable(w)
 	for _, e := range entries {
 		// Survivors are test gaps; a compile error is a mutatest bug (every
 		// mutant should build), so it must not go unnoticed either.
-		// NO_TESTS points to a -run/-skip that selects no test.
-		if !verbose && e.Status != runner.Survived && e.Status != runner.CompileError && e.Status != runner.NoTests {
+		// NO_TESTS points to a -run/-skip that selects no test. ERROR is
+		// a run that proves nothing (go command failure, kill from outside).
+		if !verbose && e.Status != runner.Survived && e.Status != runner.CompileError && e.Status != runner.NoTests && e.Status != runner.Error {
 			continue
 		}
 		m := e.Mutant
@@ -81,8 +84,8 @@ func WriteText(w io.Writer, entries []Entry, verbose bool) error {
 	}
 
 	s := Summarize(entries)
-	if _, err := fmt.Fprintf(w, "\nMutants: %d  killed: %d  survived: %d  timeout: %d  compile error: %d  not covered: %d  skipped: %d  no tests: %d\n",
-		s.Total, s.Killed, s.Survived, s.Timeout, s.CompileError, s.NotCovered, s.Skipped, s.NoTests); err != nil {
+	if _, err := fmt.Fprintf(w, "\nMutants: %d  killed: %d  survived: %d  timeout: %d  compile error: %d  not covered: %d  skipped: %d  no tests: %d  error: %d\n",
+		s.Total, s.Killed, s.Survived, s.Timeout, s.CompileError, s.NotCovered, s.Skipped, s.NoTests, s.Error); err != nil {
 		return err
 	}
 	if score, ok := s.Score(); ok {

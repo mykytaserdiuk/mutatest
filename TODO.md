@@ -180,7 +180,7 @@ B-numbers are never reused, so references elsewhere stay valid.
   non-equivalent `i := 1 → i := 2`.
 - **Check (2026-11-28, separate agent):** still present. `testdata/calc/calc.go:12` has no ignore; `pipeline_test.go:158` still expects `SURVIVED` with the false comment. `i := 1 → i := 0` (calc.go:31) is only reported, not locked in (`TestRun` does not select `const-num`).
 
-### B3. `KILLED` / `TIMEOUT` without evidence that a test detected the mutant
+### B3. `KILLED` / `TIMEOUT` without evidence that a test detected the mutant — FIX NOT WORKING
 - **Problem:** the classification treats every failure as detection.
 - **Evidence:** `runner.classify` (`internal/runner/runner.go:122`): a
   non-zero exit without a failing test and without a build failure is
@@ -195,6 +195,83 @@ B-numbers are never reused, so references elsewhere stay valid.
   and failing `TestMain` only when there is evidence in the output. Add
   tests for these paths (build timeout, failure without failing test).
 - **Check (2026-11-28, separate agent):** still present; references moved: `classify` is `runner.go:122-147` (default `Killed` at 142-145), hard kill → `Timeout` at `runner.go:106-108`; `runner_test.go:39-43` locks "failure without failing test → Killed" in. No `ERROR` status (`runner.go:20-27`). Hard kill during the build not reproduced.
+- **Done (round 1):** new status `runner.Error` (`ERROR`, appended to the
+  enum, `internal/runner/runner.go`), ignored in the score, always listed in
+  the text report, counted as `summary.error` in JSON and `error: N` in the
+  summary line (`internal/report/report.go`, `json.go`). `classify`: without
+  failing test/build failure it is `KILLED` only with a package-level
+  `fail` event and no `signal: …` output line (the line carries the running
+  test's name, real output checked); otherwise `ERROR`. New `killed()` for
+  the hard kill: `TIMEOUT` only with Go's timeout panic or a `run` event,
+  else `ERROR`. Tests: `TestClassify` (+8 cases incl. TestMain exit →
+  KILLED, go command failure / empty output / signal kill → ERROR, signal
+  after failing test and indented "signal:" test log → KILLED), `TestKilled`
+  (5 cases), `TestRunError` (real go test: missing overlay, binary
+  `os.Process.Kill`s itself, `Kill: 1ms` → ERROR; TestMain `os.Exit(3)` →
+  KILLED; passing → SURVIVED), report tests extended. Repro before (throwaway
+  test on old code): missing overlay → KILLED, 1 ms hard kill → TIMEOUT,
+  `signal: killed` → KILLED; after: all ERROR. Breadth: calc `-v` unchanged
+  22/16/5/1, 77.3 %, error 0; `go test -count=1 ./...` and gate PASS. Docs:
+  README/IDEA status tables, DECISIONS.md (new bullet, accepted trade-offs).
+- **To verify (round 1):** hard kill while the build is really slow (not
+  only the 1 ms kill before go starts) — not tested end to end through the
+  pipeline; a hang in package `init` before any test → now `ERROR`, not
+  `TIMEOUT` (documented trade-off); with several packages, go test buffers
+  later packages' output, so a hung test there may leave no `run` event →
+  `ERROR`, and a `run` event in an earlier package makes a slow build of a
+  later one `TIMEOUT` (heuristic follows the entry's "no run event");
+  `signal:` detection relies on go test's message text (checked on Go 1.26
+  darwin only; Windows untested); `./nope` (no such package) stays
+  `COMPILE_ERROR` via `[setup failed]`, unchanged; schemata baseline now
+  falls back on `ERROR` as on any non-green status (not tested).
+- **Verification (2026-11-29, separate agent): FIX NOT WORKING.**
+  - **Works (measured):** the symptom from the heading is gone in all cases
+    checked. Old HEAD vs. new: go command fails without JSON → 3 KILLED
+    (score 100 %) → 3 ERROR, "Mutation score: n/a"; 40 s hang before go +
+    `-timeout 5s` → 3 TIMEOUT → 3 ERROR; test binary killed by
+    `pkill -KILL` → 3 KILLED → 3 ERROR. Really slow build
+    (`GOFLAGS=-toolexec` with 30 s pause per compile), `runner.Run` with
+    Kill 8 s, one and two packages → HEAD TIMEOUT, new ERROR, no events.
+    Breadth `-v testdata/calc/calc_test.go`: 22/16/5/1, 77.3 %, error 0,
+    all 22 statuses identical to HEAD. `go test -count=1 ./...` all ok,
+    `loop.sh gate` PASS, `-dry-run` old/new identical (26 lines), repo
+    checksums before/after identical. A real endless mutant (`i++`→`i--`
+    in a loop, package a, affected a+b, also with 12 s delay) stays
+    TIMEOUT. With several packages `run` events do arrive under `-json`
+    on Go 1.26 (no buffering, measured with `[a]`, `[a b]`, `[b a]`).
+  - **Does not work (regression):** a mutant that hangs **package
+    initialisation** is now `ERROR` instead of `TIMEOUT` and drops out of
+    the score. Case: `$S/wm3` (`var squares = build(5)`, mutant `i++`→`i--`
+    in `build`), `mt head/new -v -timeout 3s`: HEAD TIMEOUT, score
+    77.8 %; new ERROR, score 75.0 %. Expected TIMEOUT (the mutant
+    provably hung the test binary). Same via `runner.Run` with an overlay
+    `init(){for{}}`, Kill 8 s: events `[start:…]` only, HEAD TIMEOUT, new
+    ERROR. Not a constructed case. Cause: Go's `-timeout` only starts in
+    `m.Run`, so such a run always ends at the hard kill, where no `run`
+    event exists. Location: `internal/runner/runner.go`, `killed()`
+    (about lines 146–160), accepts only `run` events with a test as
+    evidence. The fixer recorded this case in DECISIONS.md as an
+    "accepted trade-off", but it is avoidable.
+  - **Solution idea:** distinguish by event: a slow build produces no
+    events until the kill (measured, 3d); a hang in `init`/`TestMain`
+    produces a `{"Action":"start","Package":…}` event (measured, 4d).
+    So in `killed()` also count a `start` event as evidence for
+    `TIMEOUT`; with several packages only if that package has no final
+    `pass`/`fail` yet. Add a test in the style of `TestRunError` with an
+    `init` hang that expects `TIMEOUT`, and correct the DECISIONS.md
+    trade-off. Assumption, not measured in every constellation: go test
+    emits `start` only when the binary starts, never before the build.
+  - **Weaknesses of To verify:** it accepts "hang in `init` → ERROR" as
+    unavoidable (wrong, `start` is not evaluated); its multi-package
+    reasoning is wrong (output is not buffered under `-json`, measured);
+    the fixer's tests cover the slow build only with Kill 1 ms (the
+    toolexec reproduction works, so the code is fine, the test is weak);
+    a hang in `TestMain` before `m.Run` is missing (same mechanism as
+    `init`, presumed ERROR, not measured); `signal:` detection depends on
+    go's message wording, checked only on darwin/Go 1.26 with a single
+    package; the schemata baseline fallback on `ERROR` is untested.
+  - **Side finding (measured, not part of B3):** when all mutants are
+    `ERROR`, mutatest still exits with code 0 and reports "score n/a".
 
 ### B4. Flaky tests and shared resources produce false `KILLED`
 - **Problem:** the baseline runs once, sequentially and with coverage; the
@@ -1473,6 +1550,9 @@ Decisions made in v0.3 (details in DECISIONS.md):
 
 Fixed after v0.3:
 
+- **`KILLED`/`TIMEOUT` without evidence (B3, unverified).** New status
+  `ERROR` (not in the score, always listed) for go command failures,
+  signal kills from outside and hard kills before any test started.
 - **Fully generated packages were type-checked (B29).** A
   package of only `// Code generated … DO NOT EDIT.` files whose code runs
   (e.g. `init()`) is no longer parsed or type-checked: no more type

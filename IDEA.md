@@ -216,13 +216,14 @@ Rules:
 
 | Status | Meaning | Score |
 |---|---|---|
-| `KILLED` | tests red (test failure or panic) | counts as killed |
-| `TIMEOUT` | test exceeded the timeout (e.g. infinite loop) | counts as killed |
+| `KILLED` | tests red (test failure, or the test binary failed: panic, `TestMain` exit) | counts as killed |
+| `TIMEOUT` | test exceeded the timeout (e.g. infinite loop); after the hard kill only if a test had started | counts as killed |
 | `SURVIVED` | tests green → **test gap** | counts as survived |
 | `COMPILE_ERROR` | mutant does not build | ignored |
 | `NOT_COVERED` | code not executed by the selected tests, or executed only during package initialization (`init()`, package variables, `TestMain` setup) and not more often while the tests ran (only generated with `-uncovered`) | ignored (reported separately) |
 | `SKIPPED` | marked with `//mutatest:ignore`, or no test package links the code | ignored |
 | `NO_TESTS` | `go test` exited 0 but no test ran (no leaf test ended in pass/fail; skipped tests do not count), or the mutated code only ran in test binaries without a running test | ignored (always listed) |
+| `ERROR` | `go test` failed without evidence that a test saw the mutant (go command failure, test binary killed by an outside signal, hard kill before any test started) | ignored (always listed) |
 
 Distinguishing test failures from compile errors: use `go test -json`
 (build errors show up as `[build failed]` / `setup failed` or as
@@ -291,7 +292,7 @@ listed, with `-v` all of them):
 SURVIVED  internal/calc/calc.go:42:9   relational  a < b  →  a <= b
 SURVIVED  internal/calc/calc.go:51:7   logical     a && b  →  a || b
 
-Mutants: 57  killed: 49  survived: 2  timeout: 1  compile error: 1  not covered: 0  skipped: 4  no tests: 0
+Mutants: 57  killed: 49  survived: 2  timeout: 1  compile error: 1  not covered: 0  skipped: 4  no tests: 0  error: 0
 Mutation score: 96.2 %
 ```
 

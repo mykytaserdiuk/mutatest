@@ -22,7 +22,7 @@ SURVIVED  calc.go:12:7   relational  a > b  →  a >= b
 SURVIVED  calc.go:20:13  relational  age >= 18  →  age > 18
 SURVIVED  calc.go:25:11  logical     a && b  →  a || b
 
-Mutants: 6  killed: 3  survived: 3  timeout: 0  compile error: 0  not covered: 0  skipped: 0  no tests: 0
+Mutants: 6  killed: 3  survived: 3  timeout: 0  compile error: 0  not covered: 0  skipped: 0  no tests: 0  error: 0
 Mutation score: 50.0 %
 ```
 
@@ -162,7 +162,8 @@ A mutant can make a test loop forever, so every mutant run is limited:
 The value is passed to `go test -timeout`, so Go stops the test binary and
 prints which test hung; the mutant is reported as `TIMEOUT` (counts as
 detected). As a safety net mutatest kills the whole process group after the
-timeout plus an allowance for building. The baseline run has its own limit,
+timeout plus an allowance for building; if no test had started by then
+(the build took too long), the mutant is `ERROR` instead. The baseline run has its own limit,
 `-baseline-timeout` (default 10m); if it is hit, the error names the tests
 that were still running.
 
@@ -351,13 +352,14 @@ Not implemented yet; see [TODO.md](TODO.md) (v0.5, item 8).
 
 | Status | Meaning | Score |
 |---|---|---|
-| `KILLED` | a test failed — good | detected |
-| `TIMEOUT` | tests did not finish (e.g. infinite loop) | detected |
+| `KILLED` | a test failed, or the test binary failed on its own (panic in `init`, `TestMain` exit) — good | detected |
+| `TIMEOUT` | a test did not finish (e.g. infinite loop) | detected |
 | `SURVIVED` | all tests passed — **gap in the tests** | not detected |
 | `COMPILE_ERROR` | the mutant did not build | ignored |
 | `NOT_COVERED` | the selected tests never execute this code — code that only runs at start-up (`init()`, package variables, `TestMain` setup) counts as not executed (only with `-uncovered`) | ignored |
 | `SKIPPED` | marked with `//mutatest:ignore`, or no test package links this code | ignored |
 | `NO_TESTS` | `go test` passed, but no test ran against the mutated code (e.g. every selected test calls `t.Skip` after running the code — also per package: the code only ran in a package whose tests were all filtered out; code that only runs from `init()` gets no mutant at all, see `NOT_COVERED`) | ignored |
+| `ERROR` | `go test` failed without evidence that a test saw the mutant: the go command itself failed, the test binary was killed by a signal from outside (e.g. out of memory), or mutatest's hard kill hit before any test started (e.g. a slow build under load) | ignored (always listed) |
 
 **Mutation score** = (killed + timeout) / (killed + timeout + survived) × 100 %.
 
@@ -378,6 +380,12 @@ Why these choices:
   Code that `init()` and a test both call is mutated as usual.
 - `SKIPPED` is ignored because you excluded it on purpose (e.g. an
   equivalent mutant).
+- `ERROR` is ignored because the run proves nothing about your tests:
+  infrastructure problems must not raise the score. `KILLED` without a
+  failing test needs evidence that the test binary itself failed (a
+  package failure that is not a signal kill), and `TIMEOUT` after the hard
+  kill needs a test that had started or Go's own timeout panic. `ERROR`
+  mutants are always listed; look at the `-log-out` logs or rerun.
 - `NO_TESTS` is ignored because no test ran against the mutant, so it says
   nothing about your tests; counting it as `SURVIVED` would report gaps
   for tests that never ran. It typically means that the selected tests
@@ -397,7 +405,7 @@ Worked example from `testdata/inventory`: 18 mutants, 10 killed, 0 timeout,
 The mutation score is the share of tested mutants that your tests detected.
 100 % means every change mutatest made broke at least one test; 60 % means
 four in ten changes went unnoticed. `COMPILE_ERROR`, `NOT_COVERED`,
-`SKIPPED` and `NO_TESTS` mutants are left out, so the score only judges
+`SKIPPED`, `NO_TESTS` and `ERROR` mutants are left out, so the score only judges
 code your selected tests actually run — run with `-uncovered` to see what
 they miss entirely.
 
@@ -411,8 +419,8 @@ If the score is below 75 %, mutatest prints the score and the threshold to
 stderr and exits with code `3` (other failures use `1`). If no mutant was
 tested at all, the score is `n/a` and the threshold does not fail the run.
 In the JSON report the score is `summary.score` (`null` when `n/a`); the
-counts per status are `summary.killed`, …, `summary.skipped` and
-`summary.no_tests`.
+counts per status are `summary.killed`, …, `summary.skipped`,
+`summary.no_tests` and `summary.error`.
 
 ## What is never mutated
 

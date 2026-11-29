@@ -21,7 +21,7 @@ this file is authoritative. What is done and what is open is tracked only in
 - **Classification:** a failing test → `KILLED`; only build failures
   (`build-fail` events, `[build failed]`, `[setup failed]`) → `COMPILE_ERROR`;
   a package failure without a failing test (panic in `init`, `TestMain`) →
-  `KILLED`.
+  `KILLED`; no evidence at all → `ERROR` (after v0.3, B3, see below).
 - **Coverage key:** coverprofile entries are matched as
   `<import path>/<file name>`; a mutant is covered if its first byte lies in
   an executed block.
@@ -382,3 +382,24 @@ this file is authoritative. What is done and what is open is tracked only in
   - **Reporting:** a summary line (switched / fallback per reason) on the
     console, `build:` in `_mutant.txt`; the JSON report and `-dry-run` are
     unchanged. The flag stays opt-in until accepted on a real project.
+- **`ERROR` for runs without evidence (after v0.3, B3):** a non-zero
+  `go test` exit alone does not prove that a test detected the mutant.
+  Without a failing test and without a build failure, the run is `KILLED`
+  only if a package-level `fail` event shows that a test binary ran and
+  failed on its own (panic in `init`, `TestMain` exit) and no output line
+  `signal: …` shows that the binary was killed from outside (OOM killer,
+  kill; Go's own panics and fatal errors exit with a status, not a signal).
+  Everything else — the go command failed (missing overlay, broken
+  module), no events, signal kill — is `ERROR`. When the hard kill limit
+  fires, the run is `TIMEOUT` only if Go's timeout panic is in the output
+  or a test had started (a `run` event); otherwise the time went into the
+  build or the go command and it is `ERROR`. `ERROR` is left out of the
+  score (infrastructure problems must not raise it) and, like `SURVIVED`,
+  always listed. Accepted trade-offs: a mutant that hangs in package
+  initialization before any test starts, or whose test output is still
+  buffered by the go command for a later package, ends as `ERROR` instead
+  of `TIMEOUT`, and a mutant whose test makes the binary run out of memory
+  and get killed by the OS is `ERROR`, not `KILLED` — both err towards a
+  lower score. A new status rather than reusing `COMPILE_ERROR` or
+  `NO_TESTS`: those say "the mutant does not build" and "the selection
+  ran no test", this one says "the run itself failed".

@@ -20,6 +20,7 @@ type jsonSummary struct {
 	NotCovered   int      `json:"not_covered"`
 	Skipped      int      `json:"skipped"`
 	NoTests      int      `json:"no_tests"`
+	Error        int      `json:"error"`
 	Score        *float64 `json:"score"` // percent; null if no mutant was tested
 }
 
@@ -51,6 +52,7 @@ func WriteJSON(w io.Writer, entries []Entry) error {
 			NotCovered:   s.NotCovered,
 			Skipped:      s.Skipped,
 			NoTests:      s.NoTests,
+			Error:        s.Error,
 		},
 		Mutants: make([]jsonMutant, len(entries)),
 	}

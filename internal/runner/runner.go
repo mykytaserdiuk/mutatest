@@ -19,13 +19,17 @@ import (
 type Status int
 
 const (
-	Killed       Status = iota // tests failed
+	Killed       Status = iota // tests failed, or the test binary failed on its own
 	Survived                   // tests passed: a gap in the tests
-	Timeout                    // tests did not finish in time (counts as killed)
+	Timeout                    // a test did not finish in time (counts as killed)
 	CompileError               // the mutant did not build (ignored in the score)
 	NotCovered                 // the selected tests do not execute the code
 	Skipped                    // excluded, or no tests to run
 	NoTests                    // go test passed but no test ran (ignored in the score)
+	// Error: go test failed without evidence that a test or test binary
+	// saw the mutant (go command failure, external signal, hard kill
+	// before any test started); ignored in the score.
+	Error
 )
 
 func (s Status) String() string {
@@ -44,6 +48,8 @@ func (s Status) String() string {
 		return "SKIPPED"
 	case NoTests:
 		return "NO_TESTS"
+	case Error:
+		return "ERROR"
 	}
 	return fmt.Sprintf("Status(%d)", int(s))
 }
@@ -114,7 +120,7 @@ func Run(ctx context.Context, cfg Config, overlayPath string, pkgs []string, lim
 	case ctx.Err() != nil:
 		return o, ctx.Err()
 	case errors.Is(runCtx.Err(), context.DeadlineExceeded):
-		o.Status = Timeout
+		o.Status = killed(o.Events)
 		return o, nil
 	case err == nil:
 		o.Status = passed(o.Events)
@@ -137,12 +143,28 @@ func passed(evs []gotest.Event) Status {
 	return Survived
 }
 
+// killed classifies a run that mutatest stopped at the hard kill limit.
+// It is a TIMEOUT only if go test's own -timeout fired or a test had
+// started; otherwise the time went into the build or the go command (e.g.
+// a slow build under load), which says nothing about the tests (B3).
+func killed(evs []gotest.Event) Status {
+	if timedOut, _ := gotest.TimedOut(evs); timedOut {
+		return Timeout
+	}
+	for _, ev := range evs {
+		if ev.Action == "run" && ev.Test != "" {
+			return Timeout
+		}
+	}
+	return Error
+}
+
 // classify inspects the events of a failed run.
 func classify(evs []gotest.Event) Status {
 	if timedOut, _ := gotest.TimedOut(evs); timedOut {
 		return Timeout
 	}
-	var testFailed, buildFailed bool
+	var testFailed, buildFailed, pkgFailed, signaled bool
 	for _, ev := range evs {
 		switch {
 		case ev.Action == "fail" && ev.Test != "":
@@ -151,6 +173,14 @@ func classify(evs []gotest.Event) Status {
 			buildFailed = true
 		case strings.Contains(ev.Output, "[build failed]"), strings.Contains(ev.Output, "[setup failed]"):
 			buildFailed = true
+		case ev.Action == "fail" && ev.Package != "":
+			pkgFailed = true
+		case ev.Action == "output" && ev.Package != "" && strings.HasPrefix(ev.Output, "signal: "):
+			// go test reports a test binary that died from a signal it
+			// did not raise itself (OOM killer, kill from outside); the
+			// line is attributed to the test that was running. Go's own
+			// panics and fatal errors exit with a status instead.
+			signaled = true
 		}
 	}
 	switch {
@@ -158,9 +188,13 @@ func classify(evs []gotest.Event) Status {
 		return Killed
 	case buildFailed:
 		return CompileError
-	default:
-		// The package failed without a failing test (panic in init,
+	case pkgFailed && !signaled:
+		// The test binary failed without a failing test (panic in init,
 		// TestMain exit, ...): the mutant was still detected.
 		return Killed
+	default:
+		// No evidence that a test binary saw the mutant: the go command
+		// failed, or the binary was killed from outside.
+		return Error
 	}
 }
