@@ -184,19 +184,23 @@ come before the arguments):
 
 ```
 mutatest [flags] [packages | directories | *_test.go files]
+mutatest [flags] -tests dirs | *_test.go files
 
   ./pkg/...           package pattern, like go test
   path/to/dir         the package in that directory (in whatever module it lives)
-  path/to/x_test.go   that package, running only the Test functions of this file
-                      (combined with -run: only the matching ones)
+  path/to/x_test.go   same as -tests path/to/x_test.go: that package, running only
+                      the Test functions of this file (combined with -run: only
+                      the matching ones); cannot be mixed with dirs/patterns
 
   -C dir              directory to resolve arguments against (default .)
   -run regex          like go test -run: which tests to run
   -skip regex         like go test -skip
   -tags list          build tags, passed through to go list/go test
   -mutators list      only these mutators (e.g. arith,relational)
-  -files globs        only mutate files matching these globs (base name, or
-                      module-relative path if the glob contains "/")
+  -tests list         pick tests instead of packages (exclusive with arguments):
+                      a directory = every test package below it (dir/...),
+                      a *_test.go file = its Test functions; files and
+                      directories cannot be mixed; checked before the baseline
   -workers N          parallel mutants (default: GOMAXPROCS/2)
   -timeout-factor F   automatic per-mutant timeout = F × test time of the
                       affected packages (default 5, minimum 5s)
@@ -518,21 +522,52 @@ type Entry struct {
     `KILLED`, as a flaky suite would be today.
 - **Process groups (Unix):** `go test` runs with `Setpgid`; on timeout the
   whole group is killed. Other OSes only kill the `go` process.
-- **`-files globs` (owner request 2026-11-29):** a `*_test.go` argument
-  selects tests, not code; in a big package (e.g. a `main` package with
-  hundreds of files) its tests execute setup code everywhere, so mutating
-  "every executed file" produced ~1400 mutants and hours of runtime for one
-  file under test. `-files` restricts *mutation* only — the baseline,
-  coverage and the tests run per mutant are unchanged, so a mutant is still
-  killed by any selected test. Matching (`mutant.MatchFile`, `path.Match`
-  syntax): a glob without `/` matches the base name in any directory, a glob
-  with `/` the slash path relative to the module root (`*` does not cross
-  `/`; no `**`). Excluded files are skipped like unexecuted ones (not
-  parsed for mutation, no warnings). A malformed glob is a usage error; a
-  glob list that matches no Go file of the selected packages is an error
-  (typo protection) rather than an empty run. No automatic mapping
-  `x_test.go` → `x.go`: Go has no such convention, a test may exercise any
-  file of its package.
+- **`-tests` replaces `-files` (owner request 2026-11-29, TODO v0.4 #10):**
+  the owner's model is "which tests?", not "which code?". `-files globs`
+  (restrict mutation to matching files) was removed without a deprecation
+  period (unreleased, added the same day); its reason — a `*_test.go` in a
+  big package mutated every file its tests touch — is not solved by file
+  globs in the new model: the user picks narrower tests instead.
+  `-tests` takes comma-separated paths (`cli.resolveTests`): a directory
+  selects every test package below it (`./rel/...`, recursive so that a
+  folder holding all tests works); a `*_test.go` file selects its package
+  and only its Test functions (same as the positional form). What gets
+  mutated needs no new code: `discover.Load` lists the selected test
+  packages with `-deps`, so every main-module package their test binaries
+  link is in `Result.Packages`, and the baseline already covers the whole
+  module (`-coverpkg=<module>/...`); `mutant.Generate` mutates executed code
+  of any of them, and `Result.Affected` runs only the selected test
+  packages that link the mutated package (verified with
+  `testdata/split`, whose tests live in `tests/...` and call `calc`).
+  Decisions: (1) `-tests` and positional arguments are exclusive (usage
+  error, exit 2) — mixing would make it unclear whether a directory means
+  one package or a tree. (2) Files and directories cannot be mixed (exit 1):
+  the `-run` built from a file's Test functions would also filter the
+  directory's tests. (3) All path checks run before `go list`: missing
+  path, non-`*_test.go` file, file without Test functions, directory
+  without a `*_test.go` below it (`cli.hasTestFiles` skips what `./...`
+  skips: `testdata`, `vendor`, `.`/`_` names, nested modules), no `go.mod`,
+  paths in different modules; they exit 1 like the positional path errors.
+  (4) Paths are relative to `-C`. (5) A directory only needs *some* test
+  file below it; test packages whose tests are all filtered out by `-run`
+  are handled as before (NO_TESTS warning). (6) Positional arguments keep
+  their old meaning (a directory is one package), so existing commands do
+  not change — except for `*_test.go` files, see the next entry.
+- **Positional `*_test.go` = `-tests <file>` (owner decision 2026-11-29,
+  replaces the note "without -tests the positional arguments keep working
+  as before" for files only):** `cli.resolveTargets` hands every
+  `*_test.go` argument to the same code as `-tests` (`resolveTestPaths`):
+  its package runs only the Test functions it declares (intersected with
+  `-run`), the main-module code these tests execute is mutated in any
+  package, and the early checks apply (a missing `x_test.go` is now an
+  error before `go list` instead of a package pattern that fails later).
+  Positional directories and package patterns are unchanged ("mutate this
+  package"); they do not become test selections. Mixing (decided here,
+  consistent with `-tests`): `*_test.go` files cannot be combined with
+  directories or package patterns in the positional arguments (exit 1) —
+  the `-run` built from the files' Test functions would silently filter
+  the other packages' tests; before, such a mix was accepted. Error
+  messages name the argument without the `-tests` prefix.
 
 ## 11. Success criteria
 

@@ -626,3 +626,64 @@ func hashTree(t *testing.T, dir string) map[string][32]byte {
 	}
 	return sums
 }
+
+// TestRunSeparateTests runs the pipeline the way -tests testdata/split/tests
+// does (pattern ./tests/...): the tests live in their own packages, so the
+// mutants are in the package they call (calc), never in the test packages
+// and never in a package no test imports (unused), and each mutant runs
+// only the test packages that link calc and execute it.
+func TestRunSeparateTests(t *testing.T) {
+	if testing.Short() {
+		t.Skip("end-to-end test runs go test once per mutant")
+	}
+	dir, err := filepath.Abs(filepath.Join("..", "..", "testdata", "split"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := hashTree(t, dir)
+	logDir := filepath.Join(t.TempDir(), "logs")
+
+	entries, err := Run(context.Background(), Config{
+		Dir:       dir,
+		Patterns:  []string{"./tests/..."},
+		Mutators:  []string{"arith", "relational"},
+		Uncovered: true,
+		PerTest:   true,
+		LogDir:    logDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := make(map[string]runner.Status)
+	for _, e := range entries {
+		got[fmt.Sprintf("%s:%d %s", e.Mutant.RelFile, e.Mutant.Line, e.Mutant.Before)] = e.Status
+	}
+	want := map[string]runner.Status{
+		"calc/calc.go:6 a + b":  runner.Killed,   // TestAdd in tests/add
+		"calc/calc.go:11 n > 0": runner.Survived, // Sign(0) is never tested
+		"calc/calc.go:14 n < 0": runner.Survived,
+		// unused/unused.go (a - b) is linked into no test binary: no mutant,
+		// not even NOT_COVERED.
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("outcomes:\n got  %v\n want %v", got, want)
+	}
+
+	// Per mutant only the affected tests run: the Add mutant only TestAdd.
+	for _, e := range entries {
+		if e.Mutant.Before != "a + b" {
+			continue
+		}
+		info, err := os.ReadFile(filepath.Join(e.LogDir, "_mutant.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(info), "packages: split/tests/add\n") || !strings.Contains(string(info), "tests:    TestAdd\n") {
+			t.Errorf("Add mutant did not run only TestAdd of split/tests/add:\n%s", info)
+		}
+	}
+	if after := hashTree(t, dir); !maps.Equal(before, after) {
+		t.Errorf("source tree was modified during the run")
+	}
+}

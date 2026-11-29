@@ -156,22 +156,32 @@ func TestVerboseSetsProgressCallback(t *testing.T) {
 	}
 }
 
-func TestParseFlagsFiles(t *testing.T) {
-	o, err := parseFlags([]string{"-files", "energymanagement.go, internal/*/*.go", "./..."}, io.Discard)
+func TestParseFlagsTests(t *testing.T) {
+	o, err := parseFlags([]string{"-tests", " a , b_test.go,"}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := o.config(io.Discard)
-	if err != nil {
-		t.Fatal(err)
+	if o.tests != " a , b_test.go," || len(o.patterns) != 0 {
+		t.Errorf("tests = %q, patterns = %q; want the list and no default ./...", o.tests, o.patterns)
 	}
-	if want := []string{"energymanagement.go", "internal/*/*.go"}; !slices.Equal(cfg.Files, want) {
-		t.Errorf("files = %q, want %q", cfg.Files, want)
+	if o, _ := parseFlags(nil, io.Discard); o.tests != "" || !slices.Equal(o.patterns, []string{"./..."}) {
+		t.Errorf("default: tests = %q, patterns = %q", o.tests, o.patterns)
 	}
-	if o, _ := parseFlags(nil, io.Discard); o.files != "" {
-		t.Errorf("default files = %q", o.files)
+
+	errs := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-tests", "a", "./..."}, "exclusive"},
+		{[]string{"-tests", "a", "pkg/x_test.go"}, "exclusive"},
+		{[]string{"-tests", ""}, "at least one"},
+		{[]string{"-tests", " , "}, "at least one"},
+		{[]string{"-files", "x.go"}, "not defined"}, // -files was removed
 	}
-	if _, err := parseFlags([]string{"-files", "a[.go"}, io.Discard); err == nil {
-		t.Error("malformed -files pattern accepted")
+	for _, tt := range errs {
+		var stderr strings.Builder
+		if _, err := parseFlags(tt.args, &stderr); err == nil || !strings.Contains(stderr.String(), tt.want) {
+			t.Errorf("parseFlags(%q): err = %v, stderr = %q; want an error containing %q", tt.args, err, stderr.String(), tt.want)
+		}
 	}
 }

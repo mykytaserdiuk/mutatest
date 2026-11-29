@@ -44,7 +44,6 @@ type Config struct {
 	Run, Skip     string        // like go test -run / -skip
 	Tags          string        // build tags
 	Mutators      []string      // mutator IDs (empty: all)
-	Files         []string      // only mutate files matching these globs (see mutant.MatchFile); empty: all
 	TimeoutFactor float64       // automatic test timeout = factor × test time of the affected packages
 	Timeout       time.Duration // fixed per-mutant test timeout; overrides TimeoutFactor
 	BaseTimeout   time.Duration // go test -timeout for the baseline (0: 10m)
@@ -248,7 +247,6 @@ func open(ctx context.Context, cfg Config) (_ *session, err error) {
 		Coverage:  s.base.Profile,
 		Tested:    tested,
 		Uncovered: cfg.Uncovered,
-		Files:     cfg.Files,
 		Warnf:     func(format string, args ...any) { cfg.logf("warning: "+format, args...) },
 	})
 	if err != nil {
