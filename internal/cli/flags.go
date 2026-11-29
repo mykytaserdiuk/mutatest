@@ -5,6 +5,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -36,6 +38,7 @@ type options struct {
 	logOut          string
 	diff            string
 	dryRun          bool
+	noCache         bool
 	keep            bool
 	verbose         bool
 	patterns        []string
@@ -65,6 +68,7 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	fs.StringVar(&o.logOut, "log-out", "", "write the output of every test run to this directory, one file per test")
 	fs.StringVar(&o.diff, "diff", "", "only mutate lines changed relative to this git ref (git diff <ref> of the working tree, plus untracked files), e.g. origin/master; the other mutants are only counted")
 	fs.BoolVar(&o.dryRun, "dry-run", false, "list mutants without running them")
+	fs.BoolVar(&o.noCache, "no-cache", false, "run every mutant: neither read nor write the result cache (default: reuse results of mutants whose inputs did not change; directory $"+cacheEnv+", else the user cache dir)")
 	fs.BoolVar(&o.keep, "keep", false, "keep temporary mutant files for debugging")
 	fs.BoolVar(&o.verbose, "v", false, "verbose output: progress and all mutants")
 	fs.Usage = func() {
@@ -177,13 +181,49 @@ func (o options) config(stderr io.Writer) (pipeline.Config, error) {
 		Diff:          o.diff,
 		Logf:          logf,
 	}
+	if o.jsonPath != "" && o.jsonPath != "-" {
+		cfg.Outputs = append(cfg.Outputs, o.jsonPath)
+	}
+	if !o.noCache && !o.dryRun {
+		dir, err := cacheDir(os.Getenv(cacheEnv), os.UserCacheDir)
+		if err != nil {
+			logf("warning: result cache disabled: %v", err)
+		}
+		cfg.CacheDir = dir
+	}
 	if o.verbose {
 		cfg.OnResult = func(i, total int, e report.Entry) {
 			m := e.Mutant
-			logf("[%d/%d] %-13s %s:%d:%d %s", i, total, e.Status, m.RelFile, m.Line, m.Col, m.Mutator)
+			cached := ""
+			if e.Cached {
+				cached = " (cached)"
+			}
+			logf("[%d/%d] %-13s %s:%d:%d %s%s", i, total, e.Status, m.RelFile, m.Line, m.Col, m.Mutator, cached)
 		}
 	}
 	return cfg, nil
+}
+
+// cacheEnv names the environment variable that sets the directory of the
+// result cache; "off" disables the cache like -no-cache.
+const cacheEnv = "MUTATEST_CACHE"
+
+// cacheDir returns the result cache directory: env (the value of
+// $MUTATEST_CACHE) if set, else <user cache dir>/mutatest. "" means no
+// cache (env is "off", or there is no user cache dir: then with an error).
+func cacheDir(env string, userCacheDir func() (string, error)) (string, error) {
+	switch env {
+	case "off":
+		return "", nil
+	case "":
+	default:
+		return env, nil
+	}
+	dir, err := userCacheDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "mutatest"), nil
 }
 
 func splitList(s string) []string {

@@ -48,6 +48,16 @@ func (s Status) String() string {
 	return fmt.Sprintf("Status(%d)", int(s))
 }
 
+// ParseStatus is the inverse of Status.String.
+func ParseStatus(name string) (Status, bool) {
+	for s := Killed; s <= NoTests; s++ {
+		if s.String() == name {
+			return s, true
+		}
+	}
+	return 0, false
+}
+
 // Config holds the settings shared by all mutant runs.
 type Config struct {
 	Dir  string // working directory for go test

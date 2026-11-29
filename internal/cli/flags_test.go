@@ -295,3 +295,53 @@ func TestConfigTests(t *testing.T) {
 		})
 	}
 }
+
+func TestCacheConfig(t *testing.T) {
+	want := filepath.Join(t.TempDir(), "c")
+	t.Setenv(cacheEnv, want)
+	for _, tc := range []struct {
+		args    []string
+		dir     string
+		outputs []string
+	}{
+		{nil, want, nil},
+		{[]string{"-no-cache"}, "", nil},
+		{[]string{"-dry-run"}, "", nil}, // lists only, nothing to cache
+		{[]string{"-json", "out.json"}, want, []string{"out.json"}},
+		{[]string{"-json", "-"}, want, nil},
+	} {
+		o, err := parseFlags(tc.args, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := o.config(io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.CacheDir != tc.dir || !slices.Equal(cfg.Outputs, tc.outputs) {
+			t.Errorf("%v: CacheDir %q, Outputs %q; want %q, %q", tc.args, cfg.CacheDir, cfg.Outputs, tc.dir, tc.outputs)
+		}
+	}
+}
+
+func TestCacheDir(t *testing.T) {
+	user := func() (string, error) { return "/home/u/.cache", nil }
+	noUser := func() (string, error) { return "", errors.New("no home") }
+	for _, tc := range []struct {
+		env     string
+		user    func() (string, error)
+		want    string
+		wantErr bool
+	}{
+		{"", user, filepath.Join("/home/u/.cache", "mutatest"), false},
+		{"/tmp/mc", user, "/tmp/mc", false},
+		{"/tmp/mc", noUser, "/tmp/mc", false},
+		{"off", user, "", false},
+		{"", noUser, "", true},
+	} {
+		got, err := cacheDir(tc.env, tc.user)
+		if got != tc.want || (err != nil) != tc.wantErr {
+			t.Errorf("cacheDir(%q) = %q, %v; want %q, error %v", tc.env, got, err, tc.want, tc.wantErr)
+		}
+	}
+}

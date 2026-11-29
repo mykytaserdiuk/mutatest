@@ -175,3 +175,16 @@ func TestEnv(t *testing.T) {
 		}
 	}
 }
+
+func TestParseStatus(t *testing.T) {
+	for s := Killed; s <= NoTests; s++ {
+		if got, ok := ParseStatus(s.String()); !ok || got != s {
+			t.Errorf("ParseStatus(%q) = %v, %v", s.String(), got, ok)
+		}
+	}
+	for _, name := range []string{"", "killed", "Status(9)", "PASS"} {
+		if got, ok := ParseStatus(name); ok {
+			t.Errorf("ParseStatus(%q) = %v, true; want false", name, got)
+		}
+	}
+}

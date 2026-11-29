@@ -17,17 +17,26 @@ type Entry struct {
 	Status   runner.Status
 	Duration time.Duration
 	LogDir   string // directory with the test logs of this mutant (-log-out)
+	// Cached: the result comes from the incremental result cache; the
+	// mutant did not run in this run and Duration is that of the run that
+	// stored it.
+	Cached bool
 }
 
 // Summary counts entries per status.
 type Summary struct {
 	Total, Killed, Survived, Timeout, CompileError, NotCovered, Skipped, NoTests int
+	// Cached counts the results taken from the result cache (any status).
+	Cached int
 }
 
 // Summarize counts the entries per status.
 func Summarize(entries []Entry) Summary {
 	s := Summary{Total: len(entries)}
 	for _, e := range entries {
+		if e.Cached {
+			s.Cached++
+		}
 		switch e.Status {
 		case runner.Killed:
 			s.Killed++
@@ -92,6 +101,11 @@ func WriteText(w io.Writer, entries []Entry, verbose bool, diff *Diff) error {
 	if _, err := fmt.Fprintf(w, "\nMutants: %d  killed: %d  survived: %d  timeout: %d  compile error: %d  not covered: %d  skipped: %d  no tests: %d\n",
 		s.Total, s.Killed, s.Survived, s.Timeout, s.CompileError, s.NotCovered, s.Skipped, s.NoTests); err != nil {
 		return err
+	}
+	if s.Cached > 0 {
+		if _, err := fmt.Fprintf(w, "From the result cache: %d (not run again; -no-cache runs every mutant)\n", s.Cached); err != nil {
+			return err
+		}
 	}
 	if diff != nil {
 		if _, err := fmt.Fprintf(w, "Outside the diff to %s: %d (not run, not in the score)\n", diff.Ref, diff.Outside); err != nil {

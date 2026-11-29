@@ -116,6 +116,7 @@ Flags must come **before** the arguments.
 | `-json file` | | also write a JSON report; `-json -` prints JSON instead of text |
 | `-threshold P` | | exit with code 3 if the mutation score is below P percent |
 | `-diff ref` | | only mutate lines changed relative to the git ref (`git diff <ref>` of the working tree, plus untracked files), e.g. `origin/master`; the other mutants are only counted; see [below](#only-changed-lines--diff) |
+| `-no-cache` | | run every mutant: neither read nor write the result cache (by default mutants whose inputs did not change reuse their earlier result); see [below](#result-cache--no-cache) |
 | `-dry-run` | | list the mutants without running them |
 | `-keep` | | keep the temporary mutant files (debugging) |
 | `-v` | | show progress and every mutant, not only survivors and compile errors |
@@ -224,6 +225,46 @@ mutatest -log-out logs -timeout 30s ./...
 `logs/`. A directory from a previous run (it contains `.mutatest-logs`) is
 emptied and reused; any other non-empty directory is refused, so your files
 are never deleted. The JSON report contains `log_dir` for each mutant.
+
+### Result cache (`-no-cache`)
+
+mutatest remembers the result of every mutant that ran. The next run
+reuses it instead of running the mutant again, as long as nothing the
+result depends on changed:
+
+- the mutatest binary and the Go toolchain/build settings (`go env`:
+  version, `GOOS`/`GOARCH`, `GOFLAGS`, `CGO_ENABLED`, …);
+- the flags that change how mutants run: packages/paths, `-run`, `-skip`,
+  `-tags`, `-timeout`, `-timeout-factor`, `-per-test`, `-schemata`;
+- the files of the module (conservative): **every** `.go` file, every
+  other file in a directory with Go files, everything below `testdata/`,
+  `go.mod`/`go.sum`/`go.work`, `vendor/modules.txt`, and the directories
+  of local `replace` directives and `go.work` modules.
+
+So a second run of an unchanged module only runs the baseline (it must be
+green, as always) and takes every result from the cache; changing any Go
+file of the module runs every mutant again. Interrupted runs (Ctrl-C) keep
+the results of the mutants that finished. If a file changes while
+mutatest runs, nothing is stored.
+
+```
+result cache: 22 of 22 mutants to run have a cached result (~/Library/Caches/mutatest/v1; -no-cache to bypass)
+...
+From the result cache: 22 (not run again; -no-cache runs every mutant)
+```
+
+- `-no-cache` runs every mutant and neither reads nor writes the cache.
+- The cache lives in the user cache directory (`~/Library/Caches/mutatest`,
+  `~/.cache/mutatest`, `%LocalAppData%\mutatest`); `MUTATEST_CACHE=dir`
+  moves it, `MUTATEST_CACHE=off` disables it. Entries unused for 30 days
+  are removed.
+- Cached results are marked: `(cached)` in the `-v` progress, `"cached":
+  true` per mutant and `summary.cached` in JSON; their `duration_ms` is
+  that of the run that stored them. With `-log-out` a cached mutant gets
+  only its `_mutant.txt` (no test logs).
+- Not part of the key: other environment variables, files outside the
+  module, network, time. If your tests depend on them, use `-no-cache`.
+- `-dry-run` does not use the cache.
 
 ### Ignoring mutants
 

@@ -74,6 +74,13 @@ type Config struct {
 	// OnDiff is called once with the number of mutants Diff dropped,
 	// before List/Run return them. May be nil.
 	OnDiff func(outside int)
+	// CacheDir is the root of the incremental result cache (see package
+	// cache and DECISIONS.md): mutants whose inputs did not change since a
+	// previous run reuse its result instead of running. "": no cache.
+	CacheDir string
+	// Outputs are files and directories the run itself writes (reports),
+	// left out of the cache key like LogDir.
+	Outputs []string
 
 	Logf func(format string, args ...any) // progress messages; may be nil
 	// OnResult is called after each mutant, in completion order, never
@@ -102,11 +109,27 @@ func List(ctx context.Context, cfg Config) ([]mutant.Mutant, error) {
 // If a mutant cannot be run or ctx is cancelled, the entries finished so far
 // are returned together with the error.
 func Run(ctx context.Context, cfg Config) ([]report.Entry, error) {
+	var rc0 *resultCache
+	if cfg.CacheDir != "" {
+		dir, err := filepath.Abs(cfg.Dir)
+		if err != nil {
+			return nil, err
+		}
+		// The inputs are hashed before the baseline builds anything.
+		rc0 = openCache(ctx, cfg, dir)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
 	s, err := open(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
 	defer s.close()
+	if rc0 != nil {
+		s.cache = rc0
+		s.lookupCache()
+	}
 
 	workers := cfg.Workers
 	if workers <= 0 {
@@ -126,7 +149,9 @@ func Run(ctx context.Context, cfg Config) ([]report.Entry, error) {
 	cfg.logf("testing %d mutants with %d workers (%s)…", len(s.mutants), workers, s.timeouts)
 	var pkgSets [][]string
 	for _, m := range s.mutants {
-		pkgSets = append(pkgSets, s.res.Affected(m.Pkg))
+		if _, hit := s.cached(m); !hit {
+			pkgSets = append(pkgSets, s.res.Affected(m.Pkg))
+		}
 	}
 	if worst := s.timeouts.slowest(pkgSets); worst > slowSuiteHint {
 		cfg.logf("note: slow suite, a mutant that hangs may run up to %s before it times out; consider a fixed -timeout", worst.Round(time.Second))
@@ -137,14 +162,24 @@ func Run(ctx context.Context, cfg Config) ([]report.Entry, error) {
 	if err == nil {
 		end := time.Now()
 		var sum time.Duration
+		n := 0
 		for _, e := range entries {
-			sum += e.Duration
+			if !e.Cached {
+				sum += e.Duration
+				n++
+			}
 		}
 		// Sub of two time.Now values uses the monotonic clock, which (like
 		// every duration_ms) does not advance while the computer sleeps;
 		// Round(0) strips it and compares wall-clock times (B28).
-		cfg.logf("%s", runSummary(len(entries), workers, end.Sub(start), end.Round(0).Sub(start.Round(0)), sum))
+		msg := runSummary(n, workers, end.Sub(start), end.Round(0).Sub(start.Round(0)), sum)
+		if hits := len(entries) - n; hits > 0 {
+			msg += fmt.Sprintf("; %d results from the cache", hits)
+		}
+		cfg.logf("%s", msg)
 	}
+	// Also after an interrupted run: the finished results stay valid.
+	s.storeCache(entries)
 	return entries, err
 }
 
@@ -261,6 +296,7 @@ type session struct {
 	sources  map[string][]byte // original file contents; read-only after open
 	perTest  *coverage.PerTest // per-test coverage; nil: every mutant runs all tests of its packages
 	schema   *schemata         // nil: every mutant runs with its own overlay
+	cache    *resultCache      // nil: no result cache
 }
 
 func open(ctx context.Context, cfg Config) (_ *session, err error) {
@@ -510,7 +546,7 @@ func (s *session) testedCoverage(ctx context.Context, baseCfg coverage.BaselineC
 func (s *session) perTestCoverage(ctx context.Context, workers int) error {
 	needed := make(map[string]bool)
 	for _, m := range s.mutants {
-		if m.Covered && !m.Ignored {
+		if _, hit := s.cached(m); m.Covered && !m.Ignored && !hit {
 			for _, p := range s.res.Affected(m.Pkg) {
 				needed[p] = true
 			}
@@ -653,6 +689,15 @@ func (s *session) test(ctx context.Context, rc runner.Config, m mutant.Mutant) (
 		e.Status = runner.Skipped
 		return e, nil
 	}
+	if hit, ok := s.cached(m); ok {
+		if s.logDir != "" {
+			hit.LogDir = filepath.Join(s.logDir, mutantLogName(m))
+			if err := writeCachedLog(hit); err != nil {
+				return hit, err
+			}
+		}
+		return hit, nil
+	}
 
 	var overlayPath string
 	timeouts, mode := s.timeouts, "overlay (one build per mutant)"
@@ -723,6 +768,27 @@ timeout:  test %s, kill %s
 build:    %s
 `, m.ID, m.RelFile, m.Line, m.Col, m.Mutator, m.Before, m.After, e.Status,
 		e.Duration.Round(time.Millisecond), strings.Join(pkgs, " "), testList(tests), lim.Test, lim.Kill, mode)
+	if err := os.WriteFile(filepath.Join(e.LogDir, "_mutant.txt"), []byte(info), 0o644); err != nil {
+		return fmt.Errorf("pipeline: %w", err)
+	}
+	return nil
+}
+
+// writeCachedLog describes a mutant whose result came from the result
+// cache: it did not run, so there are no test logs.
+func writeCachedLog(e report.Entry) error {
+	if err := os.MkdirAll(e.LogDir, 0o755); err != nil {
+		return fmt.Errorf("pipeline: %w", err)
+	}
+	m := e.Mutant
+	info := fmt.Sprintf(`mutant:   %s
+file:     %s:%d:%d
+mutator:  %s
+change:   %s  →  %s
+status:   %s
+duration: %s (of the earlier run)
+build:    cached result; the mutant did not run (no test logs; -no-cache runs it)
+`, m.ID, m.RelFile, m.Line, m.Col, m.Mutator, m.Before, m.After, e.Status, e.Duration.Round(time.Millisecond))
 	if err := os.WriteFile(filepath.Join(e.LogDir, "_mutant.txt"), []byte(info), 0o644); err != nil {
 		return fmt.Errorf("pipeline: %w", err)
 	}

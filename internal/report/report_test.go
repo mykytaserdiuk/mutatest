@@ -160,3 +160,56 @@ func TestWriteText(t *testing.T) {
 		t.Errorf("verbose output lacks killed mutants:\n%s", b.String())
 	}
 }
+
+func TestCachedEntries(t *testing.T) {
+	hit := entry(runner.Survived, "a < b")
+	hit.Cached = true
+	entries := []Entry{entry(runner.Killed, "x < y"), hit}
+
+	if got := Summarize(entries).Cached; got != 1 {
+		t.Errorf("Summary.Cached = %d, want 1", got)
+	}
+	var b strings.Builder
+	if err := WriteText(&b, entries, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "From the result cache: 1 ") {
+		t.Errorf("text report lacks the cache line:\n%s", b.String())
+	}
+	b.Reset()
+	if err := WriteText(&b, entries[:1], false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(b.String(), "result cache") {
+		t.Errorf("report without cached results mentions the cache:\n%s", b.String())
+	}
+
+	b.Reset()
+	if err := WriteJSON(&b, entries, nil); err != nil {
+		t.Fatal(err)
+	}
+	var r struct {
+		Summary struct {
+			Cached *int `json:"cached"`
+		} `json:"summary"`
+		Mutants []struct {
+			Cached *bool `json:"cached"`
+		} `json:"mutants"`
+	}
+	if err := json.Unmarshal([]byte(b.String()), &r); err != nil {
+		t.Fatal(err)
+	}
+	if r.Summary.Cached == nil || *r.Summary.Cached != 1 {
+		t.Errorf("summary.cached = %v, want 1", r.Summary.Cached)
+	}
+	if r.Mutants[0].Cached != nil || r.Mutants[1].Cached == nil || !*r.Mutants[1].Cached {
+		t.Errorf("mutants[].cached = %v, %v; want absent, true", r.Mutants[0].Cached, r.Mutants[1].Cached)
+	}
+	b.Reset()
+	if err := WriteJSON(&b, entries[:1], nil); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(b.String(), "cached") {
+		t.Errorf("JSON without cached results has a cached field:\n%s", b.String())
+	}
+}

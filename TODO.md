@@ -1161,6 +1161,100 @@ B-numbers are never reused, so references elsewhere stay valid.
 - **Fix idea:** make the acceptance precise, or print a footer line in the
   dry run.
 
+### B41. Embedded fixture subdirectories without a `.go` file are not in the cache key; the cache returns stale results
+- **Found by:** review of v0.5-3, 2026-11-29, separate agent (F1).
+- **Problem:** `HashTree` takes non-Go files only when they sit next to a
+  `.go` file, under `testdata/`, or are root files. A subdirectory such as
+  `cases/`, `static/` or `migrations/` is never hashed, although such
+  directories are often embedded with `//go:embed` or read by tests via a
+  relative path.
+- **Evidence:** module with a test that embeds `cases`: run 1 → SURVIVED
+  `n > 10 → n >= 10` (75 %). Then the line `10 false` was appended to
+  `cases/a.txt`. Run 2: "4 of 4 … cached", SURVIVED, 75 %. `-no-cache` →
+  KILLED, 100 %. Expected per the notes of v0.5-3: "any change in a
+  dependency of the tests must invalidate the entry". Code:
+  `internal/cache/hash.go:128-129`.
+- **Consequence:** silently wrong statuses and a wrong score, without any
+  warning.
+- **Fix idea:** hash everything below every directory that holds a Go file,
+  recursively, except VCS directories, nested modules and the outputs.
+  Alternatively take `EmbedFiles`/`TestEmbedFiles` from `go list -json`. Add
+  a case `pkg/a/static/x.txt` to `TestHashTree` and an E2E case with an
+  embedded non-Go subdirectory.
+
+### B42. The cache key holds a hash of the whole module tree, so editing any Go file re-runs every mutant
+- **Found by:** review of v0.5-3, 2026-11-29, separate agent (F2).
+- **Problem:** "Better" of v0.5-3 promises that after a small change only
+  mutants with changed inputs run. The tree hash over the whole module is in
+  every key, so any change of any `.go` file, even a comment, invalidates all
+  entries. DECISIONS.md fixes this on purpose and postpones the refinement.
+- **Evidence:** `internal/pipeline/cache.go:131-134` (by design).
+- **Consequence:** the cache helps only unchanged re-runs, interrupted runs,
+  new mutators and a different `-diff`. The main case "edit code, run
+  again" does not profit.
+- **Fix idea:** a follow-up roadmap item: key per package from the
+  dependency closure of the affected test packages, fixtures added
+  conservatively.
+
+### B43. README describes the limits of the cache key incorrectly
+- **Found by:** review of v0.5-3, 2026-11-29, separate agent (F3).
+- **Problem:** README, section "Result cache", last list item, says only
+  "other environment variables, files outside the module, network, time"
+  are missing from the key. IDEA.md says more correctly "files outside the
+  hashed set". Inputs inside the module that tests really use (see B41) are
+  not named.
+- **Evidence:** README section "Result cache" against the measurement in
+  B41.
+- **Consequence:** users rely on every file of the module being covered.
+- **Fix idea:** correct together with B41, or name the exception explicitly
+  (non-Go subdirectories outside `testdata/`).
+
+### B44. (suspected) A load-dependent `TIMEOUT` is cached permanently
+- **Found by:** review of v0.5-3, 2026-11-29, separate agent (F4).
+- **Problem:** a `TIMEOUT` caused by machine load counts as killed until the
+  cache is reset.
+- **Evidence:** `cacheable()` in `internal/pipeline/cache.go:182-188`;
+  documented in DECISIONS.md. Not measured: how often a load-dependent
+  timeout is stored in practice.
+- **Consequence:** a distorted score persists until someone uses `-no-cache`.
+- **Fix idea:** do not cache `TIMEOUT`, or only with a fixed `-timeout`.
+
+### B45. Misleading progress line when every result comes from the cache
+- **Found by:** review of v0.5-3, 2026-11-29, separate agent (F5).
+- **Problem:** the line `testing 22 mutants with 9 workers (timeout 5× …)`
+  appears although nothing runs. With inventory the summary says `tested 2
+  mutants`, but the 2 are the SKIPPED ones. That counting existed before
+  (HEAD: `tested 18` incl. SKIPPED) but is more visible now.
+- **Evidence:** second calc run with a full cache; second inventory run.
+- **Consequence:** cosmetic.
+- **Fix idea:** subtract cache hits and SKIPPED in the line.
+
+### B46. (suspected) Test gaps in the new cache logic
+- **Found by:** review of v0.5-3, 2026-11-29, separate agent (F6).
+- **Problem:** no test would notice these obvious errors: a field such as
+  `tested`, `replacement` or `range` missing in `key()`; a field missing in
+  `goEnvVars`; `-run`/`-skip`/`-tags` missing in the global key (only
+  `-timeout-factor` is tested); a changed production file (the E2E changes
+  only `calc_test.go`).
+- **Evidence:** `internal/pipeline/cache_test.go:94-141`. Not measured by
+  mutating the cache code itself.
+- **Consequence:** a regression of the key would return stale results
+  unnoticed.
+- **Fix idea:** table test over the fields of the global and the mutant key,
+  plus an E2E case with a changed `calc.go`.
+
+### B47. (suspected) Cost of hashing a large module is not measured
+- **Found by:** review of v0.5-3, 2026-11-29, separate agent (open point of
+  "To verify" that nobody measured).
+- **Problem:** the tree hash runs before discovery and again before storing.
+  Neither the implementer nor the reviewer measured its cost on a large
+  module (also not on mutatest itself).
+- **Evidence:** nothing measured yet.
+- **Consequence:** unknown overhead per run on big repositories.
+- **Fix idea:** time `HashTree` on a large module and on `./...` of
+  mutatest; if relevant, cache file hashes by mtime/size.
+
+
 ## v0.4 — planned
 
 Owner decision 2026-11-29: mutant schemata become v0.4; everything that
@@ -1304,15 +1398,6 @@ numbers, same rules; former `v0.4-N` = `v0.5-N`.
     (F1). To verify correctly states the gate failure pre-exists, but the
     gate stays red. The tests in the diff cover selection, fallback,
     subtest `-run` and package fallback, but not F1/F2.
-
-### 3. Incremental result cache
-- **Change:** cache each mutant's status keyed by hash(mutated file content,
-  test files of affected packages, go version, flags). Store it under the
-  user cache dir; `-no-cache` to bypass.
-- **Better:** re-running after a small change only tests mutants whose
-  inputs changed — fast local iteration.
-- **Notes:** any change in a dependency of the tests must invalidate the
-  entry; start conservative (hash all Go files of the module).
 
 ### 4. Score history and comparison
 - **Change:** `-compare old.json` reads a previous JSON report and prints
@@ -1491,6 +1576,7 @@ numbers, same rules; former `v0.4-N` = `v0.5-N`.
 | B26 (unverified): no `*`↔`/` swap with constant ±1; no result mutations (`const-bool`, `const-num`, `return-zero`) in unexported functions whose results every caller discards | Fewer always-equivalent false gaps (6 of 62 survivors in the gobrain run were such cases) — not yet verified by a separate agent |
 | B27 (unverified): automatic timeout from the baseline time of the per-test selected tests instead of the whole package; note for slow suites | A hanging mutant in a fast test no longer waits 5× the slowest test of the package (demo: 32 s → 15 s) — not yet verified by a separate agent |
 | v0.5-2: `-diff <ref>` mutates only changed lines: new package `internal/gitdiff` (`git diff --unified=0 <ref>` plus untracked non-ignored files as fully changed); mutants outside the changed lines are dropped and counted separately (text line `Outside the diff to <ref>: N`, JSON `summary.diff {ref, outside}`, score `n/a`/`null` when nothing is left); unknown ref / no git work tree fails before the baseline; without `-diff` nothing changes | Practical for CI and pull requests: feedback and score only for the code under review, and the skipped mutants are visible instead of silently hidden; calc (22 mutants, 77.3 %) and inventory (18, 62.5 %) identical with the old and new binary, `-diff HEAD` on a clean tree 0 mutants / 22 resp. 18 outside, `-schemata -diff HEAD~1` works; gate PASS — verified 2026-11-29, separate agent; open: B35, B36, B37, B38, B39, B40 |
+| v0.5-3: result cache: each mutant's status is stored under the user cache dir (`internal/cache`, `internal/pipeline/cache.go`), keyed by executable hash, `go env`, go version, flags, a conservative hash of the module tree and the mutant; `-no-cache` and `$MUTATEST_CACHE` (dir or `off`) bypass it; text line `From the result cache: N`, JSON `summary.cached` / `mutants[].cached`; `SKIPPED`/`NOT_COVERED`/cached entries and runs with a file changed during the run are never stored | An unchanged second run reuses every result and runs no mutant (calc 0/22 -> 22/22 hits, 77.3 % both; inventory 0/16 -> 16/16, 62.5 %); `-no-cache` runs all 22; statuses and score equal with and without cache; `-dry-run` identical with HEAD; SIGINT and go.work checked manually; gate PASS. Limits: the key covers the whole module (any Go change re-runs everything), and embedded non-Go subdirectories are not in the key (wrong cached results) - verified 2026-11-29, separate agent; open: B41, B42, B43, B44, B45, B46, B47 |
 
 ### `-files` filter (owner request 2026-11-29, outside the roadmap; not reviewed by a separate agent) — REMOVED in v0.5-10
 - **Removed:** the flag no longer exists (`-files x.go` fails with "flag

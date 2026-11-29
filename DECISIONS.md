@@ -415,3 +415,53 @@ this file is authoritative. What is done and what is open is tracked only in
     of the module changed would be faster for doc-only PRs; left for later.
   - *Fail fast:* the diff is read before discovery; an unknown ref or a
     directory outside a git work tree is an error before the baseline.
+- **Incremental result cache (v0.5-3, automatic feature loop 2026-11-29,
+  no owner available — decided conservatively):** design in IDEA.md §3.4.
+  - *Granularity: the whole module (decision).* The item's note says
+    "start conservative (hash all Go files of the module)". Every mutant
+    key contains one tree hash over all Go files of the module (plus the
+    non-Go inputs below), so changing any Go file re-runs every mutant. A
+    per-package key (only the dependency closure of the affected test
+    packages) would give real incremental runs after small edits, but
+    tests can read or build files go list does not report (other
+    packages via `go run`, build-tagged files, fixtures elsewhere); that
+    refinement is left for a later item. What the cache already gives:
+    unchanged re-runs, resumed interrupted runs, other report formats,
+    added mutators or a different `-diff` ref without re-running known
+    mutants.
+  - *Non-Go files (decision):* tests read fixtures, so besides `.go`
+    files every file in a directory with Go files and everything below
+    `testdata/` is hashed (also nested modules there: mutatest's own
+    pipeline tests run `testdata/*`). Non-Go files elsewhere (README,
+    docs, `bin/`) are not, so building a binary or editing docs keeps the
+    cache. Outputs of the run (`-log-out`, the `-json` file, the cache
+    directory) are excluded, otherwise every run would invalidate itself.
+  - *Dependencies:* module-cache dependencies are covered by `go.sum`
+    (immutable versions), the standard library by `GOVERSION`/`GOROOT`;
+    local `replace` targets and `go.work` modules are hashed like the
+    module.
+  - *mutatest itself is part of the key:* the SHA-256 of the running
+    executable. A rebuilt mutatest may classify or select tests
+    differently; a version string would miss local changes.
+  - *Flags in the key:* those that change which tests run or how long they
+    may take (packages, `-run`, `-skip`, `-tags`, `-timeout`, effective
+    `-timeout-factor`, `-per-test`, `-schemata`). Not in the key:
+    `-workers` and `-baseline-timeout` (they do not change a correct
+    status), and the flags that only select mutants (`-mutators`,
+    `-skip-calls`, `-uncovered`, `-diff`) — the mutant itself is in the key.
+  - *What is stored:* statuses from a test run, including `TIMEOUT` (most
+    expensive to repeat; machine load can in rare cases cause one — use
+    `-no-cache` to re-measure) and `COMPILE_ERROR` (a mutatest bug, tied to
+    the executable hash). `SKIPPED`/`NOT_COVERED` cost nothing and are
+    never stored.
+  - *Safety net:* the global key is computed before discovery and the tree
+    hash again after the run; if a file changed meanwhile, no result is
+    stored (a warning says so). Results of an interrupted run are stored.
+  - *Not covered (documented limitation):* environment variables other
+    than the `go env` ones, files outside the hashed set, network and
+    time. Hashing the whole environment would miss on every shell change.
+  - *Default on, `-no-cache` and `MUTATEST_CACHE` (decision):* the item
+    asks for "`-no-cache` to bypass", i.e. on by default, under the user
+    cache directory. `MUTATEST_CACHE=dir|off` moves or disables it (CI,
+    tests) without another flag. `-dry-run` never touches the cache.
+    Entries unused for 30 days are removed (checked at most once a day).
