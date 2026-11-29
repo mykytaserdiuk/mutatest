@@ -89,6 +89,39 @@ func TestParseFlagsV03(t *testing.T) {
 	}
 }
 
+func TestDiffFlag(t *testing.T) {
+	tests := []struct {
+		args    []string
+		want    string // Config.Diff
+		wantErr string
+	}{
+		{nil, "", ""},
+		{[]string{"-diff", "HEAD"}, "HEAD", ""},
+		{[]string{"-diff", "origin/master...HEAD"}, "origin/master...HEAD", ""},
+		{[]string{"-diff=v1.2.0", "./..."}, "v1.2.0", ""},
+		{[]string{"-diff", ""}, "", "-diff needs a git ref"},
+		{[]string{"-diff", "  "}, "", "-diff needs a git ref"},
+		{[]string{"-diff", "--output=/tmp/x"}, "", "must not start with '-'"},
+		{[]string{"-diff"}, "", "flag needs an argument"},
+	}
+	for _, tt := range tests {
+		var stderr strings.Builder
+		o, err := parseFlags(tt.args, &stderr)
+		if tt.wantErr != "" {
+			if err == nil || !strings.Contains(stderr.String(), tt.wantErr) {
+				t.Errorf("%q: err %v, stderr %q; want %q", tt.args, err, stderr.String(), tt.wantErr)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("%q: %v", tt.args, err)
+		}
+		if cfg, err := o.config(io.Discard); err != nil || cfg.Diff != tt.want {
+			t.Errorf("%q: Config.Diff = %q, err %v; want %q", tt.args, cfg.Diff, err, tt.want)
+		}
+	}
+}
+
 func TestPerTestFlag(t *testing.T) {
 	for _, tc := range []struct {
 		args []string

@@ -265,6 +265,8 @@ mutatest [flags] -tests dirs | *_test.go files
                       switchable mutants, select one per run via MUTATEST_MUTANT
   -test-output        print a failing baseline's test output (hidden by default)
   -log-out dir        write every test log to dir, one file per test
+  -diff ref           only mutate lines changed relative to a git ref (git diff <ref>
+                      of the working tree, plus untracked files); others only counted
   -json file          write a JSON report ("-": JSON to stdout)
   -threshold P        exit code 3 if mutation score < P %
   -dry-run            only list mutants, run nothing
@@ -272,8 +274,17 @@ mutatest [flags] -tests dirs | *_test.go files
   -v                  verbose output
 ```
 
-Planned, not implemented: `-diff ref` (only lines changed relative to a
-git ref, CI mode; TODO.md v0.5 #2); `-skip-failing` (top-level tests that
+`-diff ref` (CI mode, `internal/gitdiff`): before discovery, `git diff
+--unified=0 <ref>` (working tree against the ref, fixed output options) and
+`git ls-files --others --exclude-standard` (untracked files count as
+changed completely) give the changed new-side line ranges per file; read
+only, via `exec.CommandContext`. After generation, a mutant is kept if any
+raw source line of its replaced range is changed; the others are dropped
+before anything runs and only counted (`summary.diff.outside` in JSON, a
+separate line in the text report), so they are neither listed nor in the
+score. Baseline and coverage are unchanged (whole test run).
+
+Planned, not implemented: `-skip-failing` (top-level tests that
 already fail in the baseline are ignored for the whole run instead of
 aborting it; see §8 and TODO.md v0.5 #11). Further idea, not scheduled in
 TODO.md: `-exclude-mutators list`.
@@ -311,6 +322,7 @@ internal/runner/      worker pool, run go test, timeout, determine status
 internal/report/      text and JSON report, score, threshold
 internal/gotest/      parse `go test -json` output (text, package times, timeout panics)
 internal/testlog/     write per-test log files for -log-out
+internal/gitdiff/     -diff: changed line ranges from git diff (read-only git)
 testdata/             example modules for end-to-end tests
 ```
 

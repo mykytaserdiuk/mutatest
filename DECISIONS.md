@@ -382,3 +382,36 @@ this file is authoritative. What is done and what is open is tracked only in
   - **Reporting:** a summary line (switched / fallback per reason) on the
     console, `build:` in `_mutant.txt`; the JSON report and `-dry-run` are
     unchanged. The flag stays opt-in until accepted on a real project.
+- **`-diff <ref>` (v0.5-2, automatic feature loop 2026-11-29, no owner
+  input):** decisions taken in the loop:
+  - *What "changed" means:* `git diff --unified=0 <ref>` without a second
+    ref, i.e. the working tree (commits, staged and unstaged changes)
+    against `<ref>` — the code that will actually be tested. Untracked,
+    non-ignored files count as changed completely (new code nobody has
+    added yet would otherwise be silently skipped). Pure deletions mark no
+    line; renames are detected (`--find-renames`), so a moved file without
+    edits has no changed lines. Output options are fixed (`--no-color
+    --no-ext-diff --no-textconv --no-relative --src-prefix=a/
+    --dst-prefix=b/`, `core.quotePath=false`) so user git configuration
+    cannot change the format. The ref is one argument followed by `--` and
+    must not start with `-` (no option injection); git is only read.
+  - *Which mutants are "on a changed line":* any raw source line of the
+    replaced range `[Offset, End)` (multi-line `remove-call` included),
+    counted from the file bytes, not from `Mutant.Line` (a `//line`
+    directive would shift that).
+  - *Dropped, not a status (decision):* the item says "skipped (not
+    generated)". Mutants on unchanged lines are generated (to count them)
+    and dropped before anything runs: no `SKIPPED`/new status, no entry in
+    the list, the JSON `mutants`, `total` or the score — a new status would
+    flood large reports and `SKIPPED` already means "excluded on purpose".
+    Their number is reported separately (`Outside the diff to <ref>: N` in
+    the text report, `summary.diff = {ref, outside}` in JSON, present only
+    with `-diff`; a stderr line in every mode including `-dry-run`). The
+    score is the score of the changed lines; with nothing changed it is
+    `n/a`, so `-threshold` does not fail.
+  - *No shortcut when nothing changed (decision):* discovery, the baseline
+    and generation still run in full, so the baseline stays a green gate
+    and the outside count is exact. Skipping the baseline when no Go file
+    of the module changed would be faster for doc-only PRs; left for later.
+  - *Fail fast:* the diff is read before discovery; an unknown ref or a
+    directory outside a git work tree is an error before the baseline.

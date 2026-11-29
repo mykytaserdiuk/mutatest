@@ -51,6 +51,11 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(base, os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	var diff *report.Diff
+	if cfg.Diff != "" {
+		diff = &report.Diff{Ref: cfg.Diff}
+		cfg.OnDiff = func(outside int) { diff.Outside = outside }
+	}
 
 	if opts.dryRun {
 		mutants, err := pipeline.List(ctx, cfg)
@@ -67,7 +72,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return failRun(stderr, err, opts.testOutput)
 	}
-	if err := writeReports(stdout, entries, opts); err != nil {
+	if err := writeReports(stdout, entries, diff, opts); err != nil {
 		return fail(stderr, err)
 	}
 	if opts.logOut != "" {
@@ -99,11 +104,11 @@ func (p pipeWriter) Write(b []byte) (int, error) {
 
 // writeReports prints the text report (unless JSON goes to stdout) and
 // writes the JSON report if requested.
-func writeReports(stdout io.Writer, entries []report.Entry, opts options) error {
+func writeReports(stdout io.Writer, entries []report.Entry, diff *report.Diff, opts options) error {
 	if opts.jsonPath == "-" {
-		return report.WriteJSON(stdout, entries)
+		return report.WriteJSON(stdout, entries, diff)
 	}
-	if err := report.WriteText(stdout, entries, opts.verbose); err != nil {
+	if err := report.WriteText(stdout, entries, opts.verbose, diff); err != nil {
 		return err
 	}
 	if opts.jsonPath == "" {
@@ -113,7 +118,7 @@ func writeReports(stdout io.Writer, entries []report.Entry, opts options) error 
 	if err != nil {
 		return err
 	}
-	if err := report.WriteJSON(f, entries); err != nil {
+	if err := report.WriteJSON(f, entries, diff); err != nil {
 		f.Close()
 		return err
 	}

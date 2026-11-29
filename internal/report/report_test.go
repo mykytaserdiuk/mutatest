@@ -46,8 +46,11 @@ func TestSummaryAndScore(t *testing.T) {
 func TestWriteJSON(t *testing.T) {
 	entries := []Entry{entry(runner.Killed, "a"), entry(runner.Survived, "a && b"), entry(runner.NoTests, "c")}
 	var b strings.Builder
-	if err := WriteJSON(&b, entries); err != nil {
+	if err := WriteJSON(&b, entries, nil); err != nil {
 		t.Fatal(err)
+	}
+	if strings.Contains(b.String(), `"diff"`) {
+		t.Errorf("report without -diff has a diff field:\n%s", b.String())
 	}
 	var got jsonReport
 	if err := json.Unmarshal([]byte(b.String()), &got); err != nil {
@@ -61,7 +64,7 @@ func TestWriteJSON(t *testing.T) {
 	}
 
 	b.Reset()
-	if err := WriteJSON(&b, nil); err != nil {
+	if err := WriteJSON(&b, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(b.String(), `"score": null`) || !strings.Contains(b.String(), `"no_tests": 0`) {
@@ -69,11 +72,74 @@ func TestWriteJSON(t *testing.T) {
 	}
 }
 
+// -diff: the mutants outside the diff are counted in summary.diff, but are
+// neither listed nor part of total or score.
+func TestWriteJSONDiff(t *testing.T) {
+	tests := []struct {
+		name    string
+		entries []Entry
+		diff    Diff
+		total   int
+		score   *float64
+	}{
+		{"nothing changed", nil, Diff{Ref: "HEAD", Outside: 17}, 0, nil},
+		{"some changed", []Entry{entry(runner.Killed, "a"), entry(runner.Survived, "b")}, Diff{Ref: "origin/master", Outside: 5}, 2, ptr(50.0)},
+		{"all changed", []Entry{entry(runner.Killed, "a")}, Diff{Ref: "v1.0", Outside: 0}, 1, ptr(100.0)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var b strings.Builder
+			if err := WriteJSON(&b, tt.entries, &tt.diff); err != nil {
+				t.Fatal(err)
+			}
+			var got jsonReport
+			if err := json.Unmarshal([]byte(b.String()), &got); err != nil {
+				t.Fatal(err)
+			}
+			s := got.Summary
+			if s.Diff == nil || s.Diff.Ref != tt.diff.Ref || s.Diff.Outside != tt.diff.Outside {
+				t.Errorf("diff = %+v, want %+v", s.Diff, tt.diff)
+			}
+			if s.Total != tt.total || len(got.Mutants) != tt.total {
+				t.Errorf("total = %d, mutants = %d, want %d", s.Total, len(got.Mutants), tt.total)
+			}
+			if (s.Score == nil) != (tt.score == nil) || (s.Score != nil && *s.Score != *tt.score) {
+				t.Errorf("score = %v, want %v", s.Score, tt.score)
+			}
+			if tt.diff.Outside == 0 && !strings.Contains(b.String(), `"outside": 0`) {
+				t.Errorf("outside 0 must be written:\n%s", b.String())
+			}
+		})
+	}
+}
+
+func ptr(f float64) *float64 { return &f }
+
+func TestWriteTextDiff(t *testing.T) {
+	var b strings.Builder
+	if err := WriteText(&b, nil, false, &Diff{Ref: "HEAD", Outside: 12}); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	for _, want := range []string{"Mutants: 0 ", "Outside the diff to HEAD: 12 (not run, not in the score)", "Mutation score: n/a"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	b.Reset()
+	if err := WriteText(&b, []Entry{entry(runner.Killed, "a")}, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(b.String(), "Outside the diff") {
+		t.Errorf("output without -diff mentions the diff:\n%s", b.String())
+	}
+}
+
 func TestWriteText(t *testing.T) {
 	entries := []Entry{entry(runner.Killed, "x < y"), entry(runner.Survived, "a < b"), entry(runner.CompileError, "p < q"), entry(runner.NoTests, "n < m")}
 
 	var b strings.Builder
-	if err := WriteText(&b, entries, false); err != nil {
+	if err := WriteText(&b, entries, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	out := b.String()
@@ -87,7 +153,7 @@ func TestWriteText(t *testing.T) {
 	}
 
 	b.Reset()
-	if err := WriteText(&b, entries, true); err != nil {
+	if err := WriteText(&b, entries, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(b.String(), "KILLED") {
