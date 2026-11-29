@@ -727,6 +727,32 @@ round.
 
 ## Done
 
+### `-files` filter (owner request 2026-11-29, outside the roadmap; not reviewed by a separate agent)
+- **What:** new flag `-files globs` restricts which files get mutants
+  (base-name glob, or module-relative path glob if it contains `/`); tests
+  are not restricted. Code: `internal/mutant/mutant.go` (`Options.Files`,
+  `MatchFile`, `ValidateFilePatterns`, check in `Generate`),
+  `internal/pipeline/pipeline.go` (`Config.Files`), `internal/cli/flags.go`.
+  Tests: `TestMatchFile`, `TestGenerateFilesFilter` (filter, excluded
+  unparsable file gives no warning, no-match and malformed glob are
+  errors), `TestParseFlagsFiles`. Decision in IDEA.md §10.
+- **Improved:** `mutatest path/x_test.go` in a large package mutated every
+  file the tests touch (real case: 1390 mutants, ~10 h estimated for one
+  file under test). With `-files x.go` only that file is mutated, and
+  per-test coverage is only recorded for the packages its mutants affect.
+- **No-match error explains itself (2026-11-29):** the error names the
+  module root and package count and adds hints (`filesHints` in
+  `internal/mutant/mutant.go`): a `*_test.go` pattern (test files are never
+  mutated; pass the test as a positional argument), an absolute path inside
+  the module (suggests the module-relative pattern), an absolute path outside
+  it (packages come from the positional arguments, default `./...`). Real
+  case: `mutatest -files /abs/x_test.go` run from another repo. Test: hint
+  cases in `TestGenerateFilesFilter`.
+- **Open:** the baseline still runs all selected tests with coverage of the
+  whole module (needed to know what the tests execute). The no-match check
+  runs only after discovery and the baseline, so a wrong `-files` costs a
+  full baseline run before the error.
+
 ### v0.3 — timeouts and test logs
 
 | What | How it made the project better |

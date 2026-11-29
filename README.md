@@ -48,6 +48,14 @@ mutatest [flags] [packages | directories | *_test.go files]
 | `path/to/dir` | the package in that directory, in whatever module it lives |
 | `path/to/x_test.go` | that package, running **only the Test functions of this file** |
 
+A test file selects **tests**, not the code to mutate: every non-test file
+of the package that these tests execute gets mutants, including setup code
+in other files. To mutate only the file under test, add `-files`:
+
+```bash
+mutatest -files energymanagement.go path/to/energymanagement_1_test.go
+```
+
 Flags must come **before** the arguments.
 
 | Flag | Default | Meaning |
@@ -56,6 +64,7 @@ Flags must come **before** the arguments.
 | `-skip regexp` | | skip matching tests |
 | `-tags list` | | build tags for `go list` / `go test` |
 | `-mutators list` | all | comma-separated mutator IDs, see below |
+| `-files globs` | all | only mutate files matching these comma-separated globs: without `/` the base name in any directory (`energymanagement.go`, `*_calc.go`), with `/` the path relative to the module root (`internal/parser/*.go`). Tests are **not** restricted; a typo that matches no file is an error (with hints for `*_test.go` patterns and absolute paths) |
 | `-timeout-factor F` | `5` | automatic per-mutant timeout = F × test time of the affected packages (minimum 5s) |
 | `-timeout d` | | fixed per-mutant test timeout, e.g. `30s` (replaces `-timeout-factor`) |
 | `-baseline-timeout d` | `10m` | timeout for the baseline run |

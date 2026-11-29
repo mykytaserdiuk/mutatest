@@ -195,6 +195,8 @@ mutatest [flags] [packages | directories | *_test.go files]
   -skip regex         like go test -skip
   -tags list          build tags, passed through to go list/go test
   -mutators list      only these mutators (e.g. arith,relational)
+  -files globs        only mutate files matching these globs (base name, or
+                      module-relative path if the glob contains "/")
   -workers N          parallel mutants (default: GOMAXPROCS/2)
   -timeout-factor F   automatic per-mutant timeout = F × test time of the
                       affected packages (default 5, minimum 5s)
@@ -212,9 +214,8 @@ mutatest [flags] [packages | directories | *_test.go files]
 ```
 
 Planned, not implemented: `-diff ref` (only lines changed relative to a
-git ref, CI mode; TODO.md v0.4 #2). Further ideas, not scheduled in
-TODO.md: `-files glob` (only mutate matching files), `-exclude-mutators
-list`.
+git ref, CI mode; TODO.md v0.4 #2). Further idea, not scheduled in
+TODO.md: `-exclude-mutators list`.
 
 Example:
 
@@ -517,6 +518,21 @@ type Entry struct {
     `KILLED`, as a flaky suite would be today.
 - **Process groups (Unix):** `go test` runs with `Setpgid`; on timeout the
   whole group is killed. Other OSes only kill the `go` process.
+- **`-files globs` (owner request 2026-11-29):** a `*_test.go` argument
+  selects tests, not code; in a big package (e.g. a `main` package with
+  hundreds of files) its tests execute setup code everywhere, so mutating
+  "every executed file" produced ~1400 mutants and hours of runtime for one
+  file under test. `-files` restricts *mutation* only — the baseline,
+  coverage and the tests run per mutant are unchanged, so a mutant is still
+  killed by any selected test. Matching (`mutant.MatchFile`, `path.Match`
+  syntax): a glob without `/` matches the base name in any directory, a glob
+  with `/` the slash path relative to the module root (`*` does not cross
+  `/`; no `**`). Excluded files are skipped like unexecuted ones (not
+  parsed for mutation, no warnings). A malformed glob is a usage error; a
+  glob list that matches no Go file of the selected packages is an error
+  (typo protection) rather than an empty run. No automatic mapping
+  `x_test.go` → `x.go`: Go has no such convention, a test may exercise any
+  file of its package.
 
 ## 11. Success criteria
 

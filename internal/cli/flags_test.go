@@ -155,3 +155,23 @@ func TestVerboseSetsProgressCallback(t *testing.T) {
 		t.Errorf("with -v: OnResult not set or error %v", err)
 	}
 }
+
+func TestParseFlagsFiles(t *testing.T) {
+	o, err := parseFlags([]string{"-files", "energymanagement.go, internal/*/*.go", "./..."}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := o.config(io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"energymanagement.go", "internal/*/*.go"}; !slices.Equal(cfg.Files, want) {
+		t.Errorf("files = %q, want %q", cfg.Files, want)
+	}
+	if o, _ := parseFlags(nil, io.Discard); o.files != "" {
+		t.Errorf("default files = %q", o.files)
+	}
+	if _, err := parseFlags([]string{"-files", "a[.go"}, io.Discard); err == nil {
+		t.Error("malformed -files pattern accepted")
+	}
+}

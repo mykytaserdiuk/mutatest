@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"mutatest/internal/coverage"
+	"mutatest/internal/mutant"
 	"mutatest/internal/mutator"
 	"mutatest/internal/pipeline"
 	"mutatest/internal/report"
@@ -20,6 +21,7 @@ type options struct {
 	run, skip       string
 	tags            string
 	mutators        string
+	files           string
 	timeoutFactor   float64
 	timeout         time.Duration
 	baselineTimeout time.Duration
@@ -45,6 +47,7 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	fs.StringVar(&o.skip, "skip", "", "skip tests matching this regexp (like go test -skip)")
 	fs.StringVar(&o.tags, "tags", "", "comma-separated build tags")
 	fs.StringVar(&o.mutators, "mutators", "", "comma-separated mutator IDs (default: all of "+strings.Join(mutator.IDs(), ",")+")")
+	fs.StringVar(&o.files, "files", "", "only mutate files matching these comma-separated globs: without \"/\" the base name (energymanagement.go, *_calc.go), with \"/\" the path relative to the module root (internal/parser/*.go); tests are not restricted")
 	fs.Float64Var(&o.timeoutFactor, "timeout-factor", 5, "automatic per-mutant timeout: this factor × test time of the affected packages (minimum 5s)")
 	fs.DurationVar(&o.timeout, "timeout", 0, "fixed per-mutant test timeout, e.g. 30s (replaces -timeout-factor)")
 	fs.DurationVar(&o.baselineTimeout, "baseline-timeout", coverage.DefaultBaselineTimeout, "timeout for the baseline test run")
@@ -100,6 +103,9 @@ Flags must come before the arguments.
 	case o.threshold < 0 || o.threshold > 100:
 		return o, usageError(stderr, errors.New("-threshold must be between 0 and 100"))
 	}
+	if err := mutant.ValidateFilePatterns(splitList(o.files)); err != nil {
+		return o, usageError(stderr, fmt.Errorf("-files: %w", err))
+	}
 	return o, nil
 }
 
@@ -126,6 +132,7 @@ func (o options) config(stderr io.Writer) (pipeline.Config, error) {
 		Skip:          o.skip,
 		Tags:          o.tags,
 		Mutators:      splitList(o.mutators),
+		Files:         splitList(o.files),
 		TimeoutFactor: o.timeoutFactor,
 		Timeout:       o.timeout,
 		BaseTimeout:   o.baselineTimeout,

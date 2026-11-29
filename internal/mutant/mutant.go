@@ -11,6 +11,7 @@ import (
 	"go/token"
 	"go/types"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -67,7 +68,13 @@ type Options struct {
 	// execute (Covered == false). By default only executed code is mutated:
 	// packages and files without executed code are not even analysed.
 	Uncovered bool
-	Warnf     func(format string, args ...any)
+	// Files restricts mutation to the files matching one of these glob
+	// patterns (see MatchFile); empty: every file. Tests are not affected:
+	// a mutant still runs with every selected test that executes it.
+	Files []string
+	Warnf func(format string, args ...any)
+
+	moduleDir string // set by Generate; base of the relative paths in Files
 }
 
 // executed reports whether the selected tests execute any code of file
@@ -76,10 +83,50 @@ func (o Options) executed(pkg *discover.Package, file string) bool {
 	return o.Coverage == nil || o.Coverage.FileCovered(pkg.ImportPath+"/"+filepath.Base(file))
 }
 
+// selected reports whether file passes the Files filter.
+func (o Options) selected(file string) bool {
+	if len(o.Files) == 0 {
+		return true
+	}
+	rel, err := filepath.Rel(o.moduleDir, file)
+	if err != nil {
+		return false
+	}
+	return MatchFile(o.Files, filepath.ToSlash(rel))
+}
+
 // skipFile reports whether file gets no mutants because no selected test
-// executes it.
+// executes it or the Files filter excludes it.
 func (o Options) skipFile(pkg *discover.Package, file string) bool {
-	return !o.Uncovered && !o.executed(pkg, file)
+	return !o.selected(file) || (!o.Uncovered && !o.executed(pkg, file))
+}
+
+// ValidateFilePatterns checks the syntax of -files patterns.
+func ValidateFilePatterns(patterns []string) error {
+	for _, p := range patterns {
+		if _, err := path.Match(p, ""); err != nil {
+			return fmt.Errorf("invalid file pattern %q: %w", p, err)
+		}
+	}
+	return nil
+}
+
+// MatchFile reports whether rel, a slash-separated path relative to the
+// module root, matches one of the glob patterns (path.Match syntax). A
+// pattern without "/" matches the base name in any directory
+// ("energymanagement.go", "*_handler.go"); a pattern with "/" matches the
+// whole relative path ("internal/parser/*.go").
+func MatchFile(patterns []string, rel string) bool {
+	for _, p := range patterns {
+		name := rel
+		if !strings.Contains(p, "/") {
+			name = path.Base(rel)
+		}
+		if ok, _ := path.Match(p, name); ok {
+			return true
+		}
+	}
+	return false
 }
 
 func (o Options) warnf(format string, args ...any) {
@@ -91,6 +138,16 @@ func (o Options) warnf(format string, args ...any) {
 // Generate creates all mutants for the main-module packages in res, sorted
 // by file, offset, mutator and replacement.
 func Generate(res *discover.Result, opts Options) ([]Mutant, error) {
+	opts.moduleDir = res.ModuleDir
+	if len(opts.Files) > 0 {
+		if err := ValidateFilePatterns(opts.Files); err != nil {
+			return nil, fmt.Errorf("mutant: %w", err)
+		}
+		if !anySelected(res, opts) {
+			return nil, fmt.Errorf("mutant: -files %s matches no Go file of the selected packages (module root %s, %d packages)%s",
+				strings.Join(opts.Files, ","), res.ModuleDir, len(res.Packages), filesHints(opts.Files, res.ModuleDir))
+		}
+	}
 	var all []Mutant
 	for _, pkg := range res.SortedPackages() {
 		ms, err := generatePackage(res, pkg, opts)
@@ -101,6 +158,50 @@ func Generate(res *discover.Result, opts Options) ([]Mutant, error) {
 	}
 	sort.SliceStable(all, func(i, j int) bool { return less(all[i], all[j]) })
 	return all, nil
+}
+
+// anySelected reports whether the Files filter keeps at least one Go file
+// of the packages in res (executed or not), so a typo in -files is an error
+// instead of an empty run.
+func anySelected(res *discover.Result, opts Options) bool {
+	for _, pkg := range res.SortedPackages() {
+		if slices.ContainsFunc(pkg.GoFiles, opts.selected) {
+			return true
+		}
+	}
+	return false
+}
+
+// filesHints explains the common reasons why -files patterns match nothing:
+// test files (never mutated; they belong in the positional arguments) and
+// absolute paths (patterns are relative to the module root). Each hint is a
+// line of its own, prefixed with a newline.
+func filesHints(patterns []string, moduleDir string) string {
+	var b strings.Builder
+	testFile, outside := false, false
+	for _, p := range patterns {
+		if strings.HasSuffix(p, "_test.go") {
+			testFile = true
+		}
+		if !filepath.IsAbs(p) {
+			continue
+		}
+		rel, err := filepath.Rel(moduleDir, p)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			outside = true
+			continue
+		}
+		fmt.Fprintf(&b, "\n  hint: -files patterns are relative to the module root; use %q instead of %q", filepath.ToSlash(rel), p)
+	}
+	if testFile {
+		b.WriteString("\n  hint: -files only selects production files to mutate, test files are never mutated;" +
+			" to test with a *_test.go file, pass it as a positional argument (mutatest path/to/x_test.go)")
+	}
+	if outside {
+		b.WriteString("\n  hint: a -files path outside the module root never matches; the packages to test are chosen" +
+			" by the positional arguments (default ./... in the current directory), not by -files")
+	}
+	return b.String()
 }
 
 // less orders mutants by file, offset, mutator and replacement.
