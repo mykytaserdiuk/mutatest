@@ -169,6 +169,21 @@ func (d *dedup) add(out []Mutant, m Mutant, semKey string) []Mutant {
 	return out
 }
 
+// generatedFiles reports which of paths carry a "Code generated … DO NOT
+// EDIT." header. Only the comments up to the package clause are parsed; a
+// file that cannot be read that far counts as not generated.
+func generatedFiles(paths []string) map[string]bool {
+	gen := make(map[string]bool)
+	fset := token.NewFileSet()
+	for _, path := range paths {
+		f, err := parser.ParseFile(fset, path, nil, parser.PackageClauseOnly|parser.ParseComments)
+		if err == nil && ast.IsGenerated(f) {
+			gen[path] = true
+		}
+	}
+	return gen
+}
+
 type fileCtx struct {
 	fset     *token.FileSet
 	src      []byte
@@ -188,9 +203,14 @@ func generatePackage(res *discover.Result, pkg *discover.Package, opts Options) 
 		opts.warnf("skipping %s: cgo packages are not supported", pkg.ImportPath)
 		return nil, nil
 	}
-	// A package whose code no selected test executes (e.g. one that is only
-	// linked into the test binary) is not parsed or type-checked at all.
-	if !slices.ContainsFunc(pkg.GoFiles, func(f string) bool { return !opts.skipFile(pkg, f) }) {
+	// Files that can get mutants: executed by a selected test (or
+	// -uncovered) and not generated. A package without such a file (e.g. one
+	// that is only linked into the test binary, or one of only generated
+	// files whose init() runs in every test binary, B29) is not parsed or
+	// type-checked at all.
+	generated := generatedFiles(pkg.GoFiles)
+	candidate := func(f string) bool { return !generated[f] && !opts.skipFile(pkg, f) }
+	if !slices.ContainsFunc(pkg.GoFiles, candidate) {
 		return nil, nil
 	}
 
@@ -210,8 +230,9 @@ func generatePackage(res *discover.Result, pkg *discover.Package, opts Options) 
 			// parse error means mutatest's own go/parser is older than the
 			// module's Go version. Such a file is never mutated; its partial
 			// AST still helps type-checking the rest of the package.
-			// Files the tests never execute would not be mutated anyway.
-			if !opts.skipFile(pkg, path) {
+			// Files the tests never execute and generated files would not
+			// be mutated anyway.
+			if candidate(path) {
 				opts.warnf("cannot parse %s, its code is not mutated: %v", path, err)
 			}
 			if f == nil {
@@ -233,11 +254,11 @@ func generatePackage(res *discover.Result, pkg *discover.Package, opts Options) 
 		Implicits: make(map[ast.Node]types.Object),
 	}
 	// Only type errors in files that get mutants matter: errors inside a
-	// skipped file (not executed, or not parsable) do not take type
+	// skipped file (not executed, generated, or not parsable) do not take type
 	// information away from the mutated files, so they are not reported.
 	mutated := make(map[string]bool)
 	for i, f := range files {
-		if !unparsed[f] && !opts.skipFile(pkg, paths[i]) {
+		if !unparsed[f] && candidate(paths[i]) {
 			mutated[paths[i]] = true
 		}
 	}
@@ -268,7 +289,7 @@ func generatePackage(res *discover.Result, pkg *discover.Package, opts Options) 
 
 	var out []Mutant
 	for i, f := range files {
-		if unparsed[f] || opts.skipFile(pkg, paths[i]) || ast.IsGenerated(f) {
+		if unparsed[f] || !candidate(paths[i]) || ast.IsGenerated(f) {
 			continue
 		}
 		ig := parseIgnores(fset, f, srcs[i])
