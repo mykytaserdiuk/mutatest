@@ -51,6 +51,9 @@ type Config struct {
 	Keep          bool          // keep temporary files
 	LogDir        string        // if set, write every test log there (see package testlog)
 	Uncovered     bool          // also generate mutants in code the tests never execute (NOT_COVERED)
+	// PerTest records the coverage of every single test before the mutants
+	// run and runs each mutant only with the tests that execute it.
+	PerTest bool
 
 	Logf func(format string, args ...any) // progress messages; may be nil
 	// OnResult is called after each mutant, in completion order, never
@@ -88,6 +91,11 @@ func Run(ctx context.Context, cfg Config) ([]report.Entry, error) {
 	workers := cfg.Workers
 	if workers <= 0 {
 		workers = DefaultWorkers()
+	}
+	if cfg.PerTest {
+		if err := s.perTestCoverage(ctx, workers); err != nil {
+			return nil, err
+		}
 	}
 	rc := runner.Config{Dir: s.dir, Tags: cfg.Tags, Run: cfg.Run, Skip: cfg.Skip}
 	cfg.logf("testing %d mutants with %d workers (%s)…", len(s.mutants), workers, s.timeouts)
@@ -152,6 +160,7 @@ type session struct {
 	logDir   string // absolute; empty if logs are not written
 	mutants  []mutant.Mutant
 	sources  map[string][]byte // original file contents; read-only after open
+	perTest  *coverage.PerTest // per-test coverage; nil: every mutant runs all tests of its packages
 }
 
 func open(ctx context.Context, cfg Config) (_ *session, err error) {
@@ -305,6 +314,67 @@ func (s *session) testedCoverage(ctx context.Context, baseCfg coverage.BaselineC
 	return b.Profile, nil
 }
 
+// perTestCoverage records the coverage of every top-level test of the test
+// packages that some runnable mutant affects (see coverage.RunPerTest).
+// Packages where it fails keep running all their tests.
+func (s *session) perTestCoverage(ctx context.Context, workers int) error {
+	needed := make(map[string]bool)
+	for _, m := range s.mutants {
+		if m.Covered && !m.Ignored {
+			for _, p := range s.res.Affected(m.Pkg) {
+				needed[p] = true
+			}
+		}
+	}
+	ran := gotest.TestedPackages(s.base.Events)
+	var pkgs []coverage.TestPackage
+	noTests := make(map[string]bool)
+	for _, p := range s.res.TestPackages() {
+		switch pkg := s.res.Packages[p]; {
+		case !needed[p]:
+		case !ran[p]:
+			noTests[p] = true // nothing to select from; the package keeps its full run
+		case pkg != nil:
+			pkgs = append(pkgs, coverage.TestPackage{ImportPath: p, Dir: pkg.Dir})
+		}
+	}
+	if len(pkgs) == 0 {
+		return nil
+	}
+	dir := filepath.Join(s.ws.Dir(), "pertest")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		return fmt.Errorf("pipeline: %w", err)
+	}
+	s.cfg.logf("recording per-test coverage of %d packages…", len(pkgs))
+	start := time.Now()
+	pt, err := coverage.RunPerTest(ctx, coverage.PerTestConfig{
+		Dir:      s.dir,
+		Tags:     s.cfg.Tags,
+		Run:      s.cfg.Run,
+		Skip:     s.cfg.Skip,
+		CoverPkg: s.res.ModulePath + "/...",
+		Packages: pkgs,
+		TmpDir:   dir,
+		Timeout:  s.cfg.BaseTimeout,
+		Workers:  workers,
+	})
+	if err != nil {
+		return fmt.Errorf("pipeline: per-test coverage: %w", err)
+	}
+	for _, p := range pkgs {
+		if pd := pt.Packages[p.ImportPath]; pd.Err != nil {
+			s.cfg.logf("warning: no per-test coverage for %s (%v); its mutants run all tests", p.ImportPath, pd.Err)
+		}
+	}
+	for p := range noTests {
+		pt.Packages[p] = &coverage.PackageTests{}
+	}
+	tests, n := pt.Count()
+	s.cfg.logf("per-test coverage: %d tests in %d packages (%s)", tests, n-len(noTests), time.Since(start).Round(time.Millisecond))
+	s.perTest = pt
+	return nil
+}
+
 func (s *session) close() {
 	if s.cfg.Keep {
 		s.cfg.logf("kept temporary files in %s", s.ws.Dir())
@@ -403,6 +473,12 @@ func (s *session) test(ctx context.Context, rc runner.Config, m mutant.Mutant) (
 	}
 	defer func() { _ = s.ws.Remove(m.ID) }()
 
+	var tests []string // nil: all tests of pkgs
+	key := m.Pkg + "/" + filepath.Base(m.File)
+	if sel, ok := s.perTest.Select(pkgs, key, m.Line, m.Col, rc.Skip); ok {
+		pkgs, tests, rc.Skip = sel.Packages, sel.Tests, sel.Skip
+	}
+
 	lim := s.timeouts.limit(pkgs)
 	out, err := runner.Run(ctx, rc, overlayPath, pkgs, lim)
 	if err != nil {
@@ -416,7 +492,7 @@ func (s *session) test(ctx context.Context, rc runner.Config, m mutant.Mutant) (
 
 	if s.logDir != "" {
 		e.LogDir = filepath.Join(s.logDir, mutantLogName(m))
-		if err := writeMutantLogs(e, pkgs, lim, out); err != nil {
+		if err := writeMutantLogs(e, pkgs, tests, lim, out); err != nil {
 			return e, err
 		}
 	}
@@ -432,7 +508,7 @@ func mutantLogName(m mutant.Mutant) string {
 
 // writeMutantLogs writes the test logs of one mutant run plus a short
 // description of the mutant (_mutant.txt).
-func writeMutantLogs(e report.Entry, pkgs []string, lim runner.Limit, out runner.Outcome) error {
+func writeMutantLogs(e report.Entry, pkgs, tests []string, lim runner.Limit, out runner.Outcome) error {
 	if err := testlog.Write(e.LogDir, out.Events); err != nil {
 		return err
 	}
@@ -444,13 +520,22 @@ change:   %s  →  %s
 status:   %s
 duration: %s
 packages: %s
+tests:    %s
 timeout:  test %s, kill %s
 `, m.ID, m.RelFile, m.Line, m.Col, m.Mutator, m.Before, m.After, e.Status,
-		e.Duration.Round(time.Millisecond), strings.Join(pkgs, " "), lim.Test, lim.Kill)
+		e.Duration.Round(time.Millisecond), strings.Join(pkgs, " "), testList(tests), lim.Test, lim.Kill)
 	if err := os.WriteFile(filepath.Join(e.LogDir, "_mutant.txt"), []byte(info), 0o644); err != nil {
 		return fmt.Errorf("pipeline: %w", err)
 	}
 	return nil
+}
+
+// testList describes the tests a mutant ran with.
+func testList(tests []string) string {
+	if tests == nil {
+		return "all (no per-test selection)"
+	}
+	return strings.Join(tests, " ")
 }
 
 // goToolchain returns the version of the Go toolchain the go command really

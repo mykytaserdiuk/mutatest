@@ -28,6 +28,7 @@ type options struct {
 	threshold       float64
 	testOutput      bool
 	uncovered       bool
+	perTest         bool
 	logOut          string
 	dryRun          bool
 	keep            bool
@@ -51,6 +52,7 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	fs.StringVar(&o.jsonPath, "json", "", "also write a JSON report to this file (\"-\": JSON to stdout instead of text)")
 	fs.Float64Var(&o.threshold, "threshold", 0, "exit with code 3 if the mutation score (percent) is below this value")
 	fs.BoolVar(&o.uncovered, "uncovered", false, "also list mutants in code the selected tests never execute (NOT_COVERED, never run)")
+	fs.BoolVar(&o.perTest, "per-test", true, "record the coverage of every test first and run each mutant only with the tests that execute it (false: all tests of the affected packages)")
 	fs.BoolVar(&o.testOutput, "test-output", false, "print test output (of a failing baseline) to the console; hidden by default")
 	fs.StringVar(&o.logOut, "log-out", "", "write the output of every test run to this directory, one file per test")
 	fs.BoolVar(&o.dryRun, "dry-run", false, "list mutants without running them")
@@ -131,6 +133,7 @@ func (o options) config(stderr io.Writer) (pipeline.Config, error) {
 		Keep:          o.keep,
 		LogDir:        o.logOut,
 		Uncovered:     o.uncovered,
+		PerTest:       o.perTest,
 		Logf:          logf,
 	}
 	if o.verbose {
