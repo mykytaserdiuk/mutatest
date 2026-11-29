@@ -32,6 +32,7 @@ type options struct {
 	testOutput      bool
 	uncovered       bool
 	perTest         bool
+	schemata        bool
 	logOut          string
 	dryRun          bool
 	keep            bool
@@ -58,6 +59,7 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	fs.Float64Var(&o.threshold, "threshold", 0, "exit with code 3 if the mutation score (percent) is below this value")
 	fs.BoolVar(&o.uncovered, "uncovered", false, "also list mutants in code the selected tests never execute (NOT_COVERED, never run)")
 	fs.BoolVar(&o.perTest, "per-test", true, "record the coverage of every test first and run each mutant only with the tests that execute it (false: all tests of the affected packages)")
+	fs.BoolVar(&o.schemata, "schemata", false, "compile each package once with all switchable mutants (mutant schemata) and select the mutant per run via MUTATEST_MUTANT; the others keep one build each")
 	fs.BoolVar(&o.testOutput, "test-output", false, "print test output (of a failing baseline) to the console; hidden by default")
 	fs.StringVar(&o.logOut, "log-out", "", "write the output of every test run to this directory, one file per test")
 	fs.BoolVar(&o.dryRun, "dry-run", false, "list mutants without running them")
@@ -165,6 +167,7 @@ func (o options) config(stderr io.Writer) (pipeline.Config, error) {
 		LogDir:        o.logOut,
 		Uncovered:     o.uncovered,
 		PerTest:       o.perTest,
+		Schemata:      o.schemata,
 		Logf:          logf,
 	}
 	if o.verbose {

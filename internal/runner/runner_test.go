@@ -1,7 +1,11 @@
 package runner
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"mutatest/internal/gotest"
 )
@@ -122,5 +126,52 @@ func TestPassed(t *testing.T) {
 	}
 	if got := NoTests.String(); got != "NO_TESTS" {
 		t.Errorf("NoTests.String() = %q", got)
+	}
+}
+
+// TestRunEnv checks that Config.Env reaches the test binary.
+func TestRunEnv(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go test")
+	}
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod": "module envtest\n\ngo 1.22\n",
+		"env_test.go": `package envtest
+
+import (
+	"os"
+	"testing"
+)
+
+func TestEnv(t *testing.T) {
+	if os.Getenv("MUTATEST_RUNNER_TEST") != "on" {
+		t.Fatal("variable not set")
+	}
+}
+`,
+		"overlay.json": `{"Replace":{}}`,
+	}
+	for name, src := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lim := Limit{Test: time.Minute, Kill: 2 * time.Minute}
+	for _, tt := range []struct {
+		env  []string
+		want Status
+	}{
+		{nil, Killed},
+		{[]string{"MUTATEST_RUNNER_TEST=on"}, Survived},
+		{[]string{"MUTATEST_RUNNER_TEST=off"}, Killed},
+	} {
+		out, err := Run(context.Background(), Config{Dir: dir, Env: tt.env}, filepath.Join(dir, "overlay.json"), []string{"."}, lim)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.Status != tt.want {
+			t.Errorf("env %v: status %s, want %s", tt.env, out.Status, tt.want)
+		}
 	}
 }

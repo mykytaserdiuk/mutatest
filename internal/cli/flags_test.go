@@ -107,6 +107,26 @@ func TestPerTestFlag(t *testing.T) {
 	}
 }
 
+func TestSchemataFlag(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{nil, false}, // opt-in
+		{[]string{"-schemata"}, true},
+		{[]string{"-schemata=false"}, false},
+		{[]string{"-dry-run", "-schemata"}, true},
+	} {
+		o, err := parseFlags(tc.args, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg, err := o.config(io.Discard); err != nil || cfg.Schemata != tc.want {
+			t.Errorf("%v: Config.Schemata = %v, err %v; want %v", tc.args, cfg.Schemata, err, tc.want)
+		}
+	}
+}
+
 func TestUncoveredFlag(t *testing.T) {
 	o, err := parseFlags([]string{"-uncovered"}, io.Discard)
 	if err != nil {

@@ -272,3 +272,63 @@ this file is authoritative. What is done and what is open is tracked only in
   (`v0.4-N` → `v0.5-N`, a one-time exception to "IDs are never
   renumbered"); git history, loop branches and PRs before that day keep
   the old IDs.
+- **Mutant schemata (v0.4-12, `-schemata`, opt-in):** design in IDEA.md
+  §3.3. Decisions on the open points of the roadmap item:
+  - **Compile once via the go build cache, not `go test -c`:** every
+    switched mutant runs exactly the `go test` command it would run
+    without schemata (same packages, per-test `-run`/`-skip`, `-failfast`,
+    timeouts, `-json` classification, `-log-out`), only with the shared
+    schema overlay and `MUTATEST_MUTANT=<id>`. The overlay content is the
+    same for all of them, so compile and link come from the build cache
+    after the schema baseline. Measured (package build ~9 s, tests ~0.3 s):
+    ~0.4 s per switched mutant against ~7.8 s with a per-mutant build.
+    Running the test binaries directly (`go test -c` + `test2json`) would
+    save only the remaining go-command overhead but duplicate the whole run
+    and classification machinery, so the statuses could drift; not done.
+  - **One overlay for all packages** (every schema file plus one helper
+    file per package). Mutant IDs (strings) are the switch values, so no
+    numbering is needed and a mutant activates its guard in every test
+    binary that links its package — like its own overlay would.
+  - **Helper:** `zz_mutatest_schema.go` (numbered if the name exists) with
+    `var _mutatestActive = os.Getenv("MUTATEST_MUTANT")` and
+    `func _mutatestOn(id string) bool`; package variable initialisation
+    order guarantees it is set before any other initialiser uses a guard.
+    The prefix gets a number if it occurs anywhere in a Go file of the
+    directory (tests included), the import is aliased with the same prefix.
+    Works in `package main` and for external `_test` packages (they link
+    the overlaid package).
+  - **Guards as text copies + line directives (invariant 3):** a guard
+    copies the node text once per mutant plus once unchanged; generic
+    helpers (`mutLess(id, a, b)`) were rejected because they evaluate both
+    operands of `&&`/`||` and need explicit type arguments for `nil`.
+    Each copy starts with `/*line file:line:col*/`, so even guards over
+    several lines keep every following position exact.
+  - **Semantics:** the original is evaluated exactly once (only one branch
+    of the guard runs), short-circuit stays inside the copied text.
+    Expression guards are function literal calls, so the order of plain
+    operand reads relative to calls is only what the Go spec guarantees
+    (it leaves that order unspecified anyway). `recover()` inside an
+    expression, the call of `defer`/`go`, `&`/`<-` operands and assignable
+    or comma-ok expressions never get an expression guard. A mutant means
+    what its mutated file means: `a && b && c` → `a || b && c` regroups to
+    `a || (b && c)`, so a guard is only placed on a node whose mutated
+    text is exactly one node of the re-parsed mutated file (here the whole
+    expression), never on `a && b` alone (found by a self-run on
+    `./internal/gotest`, regression case `All` in `testdata/schemata`).
+  - **Fallback:** constants are climbed out of to the first non-constant
+    expression; reaching a statement that cannot be wrapped (`:=`, headers,
+    labels, declarations) means per-mutant overlay. The schema is
+    type-checked in-process with `go/types` (fast, no build): errors are
+    attributed to the innermost guard or mutated copy and only those
+    mutants fall back, then the check repeats; an unattributable error, or a
+    package that does not type-check at all, makes the whole package fall
+    back. No bisection with real builds: the go command build of the schema
+    baseline is the final check, and a package whose schema does not build
+    or whose tests fail with it falls back as a whole (warning; build
+    failures are attributed via `build-fail` events, else every schema
+    package linked into a failing test package).
+  - **Timeouts:** the automatic limit of a switched mutant uses the larger
+    of the normal and the schema baseline time per package and test.
+  - **Reporting:** a summary line (switched / fallback per reason) on the
+    console, `build:` in `_mutant.txt`; the JSON report and `-dry-run` are
+    unchanged. The flag stays opt-in until accepted on a real project.

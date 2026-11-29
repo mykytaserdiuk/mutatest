@@ -98,6 +98,7 @@ Flags must come **before** the arguments.
 | `-timeout d` | | fixed per-mutant test timeout, e.g. `30s` (replaces `-timeout-factor`) |
 | `-baseline-timeout d` | `10m` | timeout for the baseline run |
 | `-per-test` | `true` | record the coverage of every single test first and run each mutant only with the tests that execute it; `-per-test=false`: all tests of the affected packages |
+| `-schemata` | | mutant schemata (opt-in): compile each package once with all its switchable mutants and select the mutant per run via `MUTATEST_MUTANT` instead of rebuilding per mutant; much faster when building takes longer than the tests; see [below](#mutant-schemata--schemata) |
 | `-uncovered` | | also list mutants in code the selected tests never execute (`NOT_COVERED`, never run) |
 | `-test-output` | | print test output (of a failing baseline) to the console; hidden by default |
 | `-log-out dir` | | write the output of every test run to `dir`, one file per test |
@@ -225,6 +226,42 @@ Ignored mutants are reported as `SKIPPED`.
    without tests). With `-log-out`, `_mutant.txt` lists the selected tests.
 6. **Report** — every mutant gets a status, and the mutation score is
    computed.
+
+### Mutant schemata (`-schemata`)
+
+Without schemata every mutant needs its own build of the mutated package;
+for a large package that build can take much longer than the tests. With
+`-schemata` mutatest writes **one** overlay version of each package in
+which every switchable mutant is guarded by a run-time switch, e.g.
+
+```go
+return func() int { if _mutatestOn("51b6289530f0") { return a - b }; return a + b }()
+```
+
+The selected tests run once against it with no mutant active (it must be
+green; its test times feed the automatic timeout), which puts the build
+into the go build cache. Then each mutant runs the same `go test` as
+without schemata, with `MUTATEST_MUTANT=<id>` instead of its own overlay:
+only linking and the tests remain. Statuses, per-test selection,
+`-log-out` (`_mutant.txt` says `build: schema (…)` or `overlay …`) and the
+report are the same; `-dry-run` is not affected.
+
+Mutants that cannot be switched at run time keep their own build:
+constants in `:=` statements or declarations, mutants in `for`/`if`/`switch`
+headers, expressions with `recover()`, types that cannot be written at the
+spot, and every guard that does not type-check. The console tells how many
+mutants were switched and why the others were not:
+
+```
+schemata: 10 of 14 mutants switched at run time in 1 packages; 4 with per-mutant overlays (constant expression: 2, guard does not type-check: 2)
+```
+
+Measured on a module whose package takes ~9 s to build and ~0.3 s to test
+(9 mutants, `-workers 1`): 106 s without, 57 s with `-schemata` (the
+mutant phase drops from ~70 s to ~17 s: one schema build of ~7 s plus
+~0.4 s per switched mutant; discovery and the coverage baseline are
+unchanged). On `testdata/calc` and `testdata/inventory` the statuses are
+identical.
 
 ## Mutators
 
@@ -362,8 +399,10 @@ counts per status are `summary.killed`, …, `summary.skipped` and
   `//mutatest:ignore`.
 - Test binaries that use fixed ports or files can collide when mutants run in
   parallel; use `-workers 1` then.
-- Every mutant re-runs the whole affected test packages (filtering by
-  per-test coverage is planned).
+- Every mutant rebuilds the mutated package unless `-schemata` switches it
+  at run time; with `-schemata` the extra guards make the code a little
+  slower and the evaluation order of plain operand reads relative to calls
+  is only kept as far as the Go spec defines it.
 - mutatest reads your code with the Go version it was built with. If your
   module needs a newer Go (e.g. `go 1.27`), files using newer syntax are
   skipped with a warning; rebuild mutatest with your version:

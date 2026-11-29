@@ -783,6 +783,90 @@ B-numbers are never reused, so references elsewhere stay valid.
   per worker and compare with `duration_ms`; only then decide whether this
   is a mutatest bug.
 
+### B30. With `-schemata`, expression guards change the evaluation order of the original code; statuses differ
+- **Found by:** review of v0.4-12, 2026-11-29, separate agent.
+- **Problem:** the expression guard `func() T {…}()` turns an ordinary
+  operand into a function call. gc evaluates calls before ordinary
+  operands. If an expression reads a variable that another call in the same
+  expression modifies, the result changes even with the switch off. The
+  item required "evaluated exactly as before — … same order" and statuses
+  that "must mean the same as today".
+- **Evidence:** `order/order.go` in a throwaway module (reviewer scratch,
+  `$S/m1/order/order.go`) contains `return counter*2 + bump()` where `bump`
+  does `counter++`. `go test` gives `F=4`; the `baseline-schemata` log with
+  `-schemata` gives `F=2`. Status comparison new vs. `-schemata`:
+  `1cb5a23ec98b` SURVIVED → KILLED, `98657c4375ce` KILLED → SURVIVED,
+  `cff1ecea6999` (incdec) KILLED → SURVIVED. Code:
+  `internal/schema/schema.go:672-681` (render, expression form) and
+  `exprSwitchable` from line 380.
+- **Consequence:** mutation results can be silently wrong with `-schemata`.
+  The schema baseline catches it only if a test fails on the changed
+  original value (see check 2f of the review: then the whole package falls
+  back to per-mutant overlays). `-schemata` must not become the default
+  before this is fixed.
+- **Fix idea:** set no expression guard if the enclosing expression, up to
+  the statement, (a) contains a call or receive outside the guard and (b)
+  the guard reads ordinary operands (variables, fields, index, dereference).
+  Use the statement form or fall back to a per-mutant overlay instead.
+  Alternatively always use the statement form when the expression contains
+  further calls. Add the regression case `x*2 + bump()` to
+  `testdata/schemata`.
+
+### B31. Documentation understates B30 (README, DECISIONS.md)
+- **Found by:** review of v0.4-12, 2026-11-29, separate agent.
+- **Problem:** the README says the order of reads versus calls is kept only
+  as far as the specification defines it; DECISIONS.md calls it
+  "unspecified anyway". Nowhere does it say that the behaviour of the
+  original can change, that statuses can differ between the modes, and that
+  only the schema baseline remains as a safeguard. The README also states
+  that statuses are "identical", which is only shown for calc and
+  inventory.
+- **Evidence:** `git diff -- README.md DECISIONS.md` (README diff lines
+  about 64 and 106; DECISIONS.md section "Semantics").
+- **Consequence:** the owner could make `-schemata` the default without
+  knowing the risk.
+- **Fix idea:** fix B30. Until then document the deviation and its
+  consequence explicitly, and record in TODO.md as a condition before any
+  default switch.
+
+### B32. No test detects a changed evaluation order with `-schemata`
+- **Found by:** review of v0.4-12, 2026-11-29, separate agent.
+- **Problem:** `TestSchemata` and `testdata/schemata` check only single
+  evaluation (`f() < g()`), not reading a variable versus a call. A likely
+  error of this class goes unnoticed; B30 itself passes the gate.
+- **Evidence:** `internal/pipeline/schemata_test.go`,
+  `testdata/schemata/schemata.go` — no such case.
+- **Consequence:** regressions in the guard choice stay undetected.
+- **Fix idea:** add a case `counter*2 + bump()` with a test that enforces
+  the original order to `testdata/schemata`; the statuses of both modes
+  must be equal.
+
+### B33. Package-level schema fallback discards all switched mutants; the warning is hard to read
+- **Found by:** review of v0.4-12, 2026-11-29, separate agent.
+- **Problem:** one problem in the schema baseline (as in B30) switches the
+  whole package to per-mutant overlays; in the reviewer's module `m2` that
+  were 9 mutants. The warning "the tests fail with the schema build
+  (KILLED)" names a mutant status instead of "baseline red" and names
+  neither the failing test nor the cause.
+- **Evidence:** console output of `m2` (reviewer scratch);
+  `internal/pipeline/schemata.go`, warning in `prepareSchemata`
+  (`s.cfg.logf("warning: …%s", out.Status, …)`).
+- **Consequence:** the user does not learn why the speed-up is lost; only
+  speed is affected, not correctness.
+- **Fix idea:** reword to "baseline fails" and name the first failing test.
+  Optionally bisect by mutant instead of discarding whole packages.
+
+### B34. `go-build*` directories remain in `$TMPDIR` after SIGINT (existing behaviour)
+- **Found by:** review of v0.4-12, 2026-11-29, separate agent.
+- **Problem:** after SIGINT the `go-build*` working directories of the
+  aborted go command stay in `$TMPDIR`. HEAD behaves the same without
+  `-schemata`; v0.4-12 did not cause it.
+- **Evidence:** `ls $S/tx` and `ls $S/ty` after `kill -INT` (reviewer
+  scratch, `TMPDIR` set per run); `mutatest-*` itself was removed.
+- **Consequence:** litter in `$TMPDIR`.
+- **Fix idea:** put `GOTMPDIR` into the workspace so the workspace removal
+  cleans it up as well.
+
 ## v0.4 — planned
 
 Owner decision 2026-11-29: mutant schemata become v0.4; everything that
@@ -801,76 +885,6 @@ reviewer decides: accepted → the item is deleted here and listed under
 "Done"; accepted with findings → the same, plus one bug entry per finding;
 not accepted → `— NOT ACCEPTED` with a Verification bullet and another
 round.
-
-### 12. Mutant schemata: compile once, select the mutant at run time (owner request 2026-11-29)
-- **Change:** instead of one overlay and one `go test` build per mutant,
-  write **one schema overlay per package** that contains every mutant of
-  that package, each guarded by a run-time switch, e.g.
-  `if mutatestOn(17) { a <= b } else { a < b }` (expression form via a
-  helper, statement form via `if`/`else`). Build every affected test
-  binary **once** (`go test -c -overlay schema.json`) and run it per
-  mutant with the mutant ID in an environment variable
-  (`MUTATEST_MUTANT=17`); ID unset/0 = original behaviour. Mutants that
-  cannot be expressed as a schema keep today's per-mutant overlay.
-- **Better:** on large packages the build dominates. Measured on the
-  owner's project (`gobrain`, package `everhome.de/brain`,
-  `TestEnergyManagementOnOffs`): the test runs 2.3 s, one mutant run with
-  its rebuild takes ~12 s wall / ~27 s CPU. With schemata the per-mutant
-  cost drops to roughly the test time — about 4× faster there, and
-  without losing a single mutant or exactness (unlike sampling or
-  batching several mutants into one run).
-- **Notes for the implementer (open design points — decide and record in
-  DECISIONS.md, update IDEA.md and the invariants in CLAUDE.md):**
-  - **Invariants:** 1 (never modify originals: still overlay only) and 2
-    (one mutant = one change: exactly one switch active per run) stay. 3
-    (byte-level patches, stable line numbers): write the guards as
-    byte-level insertions on the same lines (no `go/printer`), so
-    positions in panics/test output still match the source.
-  - **Activation helper:** an extra overlay file per package (e.g.
-    `zz_mutatest_schema.go`, unique identifier prefix to avoid clashes)
-    that reads the variable once (`sync.Once`/`init`) and provides
-    `mutatestOn(id) bool`; it must also work in `package main` and in
-    external `_test` packages that only link the code.
-  - **Semantics:** the original expression must be evaluated exactly as
-    before — no double evaluation of side effects (`f() < g()`), same
-    order, short-circuit kept. Expression guards need the static type
-    (types info; without types → per-mutant overlay). Statement guards
-    must not break scoping (`x := …`, labels, `goto`, `defer`,
-    `fallthrough`, `return` inside closures).
-  - **Not switchable at run time → fallback to per-mutant overlay:**
-    constant expressions (`const` declarations, array lengths, `case`
-    constants that must stay unique, `iota`), mutants in files that are
-    not type-checked, anything the schema compiler rejects.
-  - **Compile errors:** if the schema build of a package fails, do not
-    abort: find the offending mutants (bisect or per-mutant check) and
-    move them to the per-mutant fallback; report how many ran via schema.
-  - **Baseline with the schema binary:** run the selected tests once with
-    the switch off; they must be green and their time feeds the automatic
-    timeout (guards make code slightly slower). If it is not green →
-    fall back to per-mutant overlays for that package with a warning.
-  - **Runs:** reuse the per-test machinery (`internal/coverage/pertest.go`:
-    `go tool test2json`, `-test.run`/`-test.skip` selection, process
-    group, timeout); statuses (`KILLED`, `SURVIVED`, `TIMEOUT`,
-    `NO_TESTS`, …) must mean the same as today. `-log-out`, `-keep`,
-    `-test-output` keep working. Coverage is not needed for mutant runs.
-  - **Flag:** start opt-in (`-schemata`), make it the default only after
-    acceptance on calc/inventory and a real project; `-dry-run` output
-    unchanged.
-- **Acceptance:**
-  1. `testdata/calc` and `testdata/inventory`: per-mutant statuses (JSON
-     `id`/`status`) and summary identical with and without `-schemata`.
-  2. Sources unchanged (hash before/after), temp dirs removed (also on
-     SIGINT).
-  3. A package with a constant-expression mutant and a mutant that breaks
-     the schema build still completes; those mutants run via the
-     per-mutant fallback with the same status as today.
-  4. A side-effect case (`f() < g()` where `f`/`g` count calls) proves the
-     original is evaluated exactly once per evaluation.
-  5. Speed: on a package whose build takes longer than its tests, the
-     wall time with `-schemata` is clearly lower (numbers in the item's
-     Done bullet); on calc/inventory not slower than today by more than
-     the one extra build.
-  6. Panic/test output line numbers point to the original source lines.
 
 ## v0.5 — planned
 
@@ -1107,6 +1121,12 @@ numbers, same rules; former `v0.4-N` = `v0.5-N`.
 ---
 
 ## Done
+
+### v0.4 — in progress
+
+| What | How it made the project better |
+|---|---|
+| v0.4-12: opt-in flag `-schemata`: one schema overlay per package with every mutant guarded by a run-time switch (`MUTATEST_MUTANT`), each package built once; per-mutant overlay fallback for constant expressions, guards that do not type-check and failing schema baselines (per package); schema baseline with the switch off; new package `internal/schema`, `internal/pipeline/schemata.go`, example module `testdata/schemata` | Build-heavy packages get faster without losing mutants: reviewer measured 17.0 s → 6.5 s on a generated build-heavy module (implementer: mutant phase ~70 s → ~17 s); calc (18 of 22 switched) and inventory (16 of 16) statuses and summary identical, `-dry-run` byte-identical, panic lines point to original source, sources unchanged, gate PASS; not yet shown on a real project and `-schemata` must stay opt-in until B30 is fixed — verified 2026-11-29, separate agent; open: B30, B31, B32, B33, B34 |
 
 ### v0.5 — in progress
 

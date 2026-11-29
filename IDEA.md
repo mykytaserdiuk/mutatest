@@ -88,6 +88,9 @@ Known limitations of `-overlay` (must be documented/handled):
         │             - go test -json -count=1 -failfast -vet=off -timeout=<d>
         │               -overlay=overlay.json [-tags] [-run] [-skip] <affected pkgs>
         │             - timeout = -timeout, or factor × test time of the affected pkgs (min 5s)
+        │           with -schemata (§3.3): switchable mutants share one schema
+        │             overlay, compiled once; the same go test runs with
+        │             MUTATEST_MUTANT=<id> instead of a per-mutant overlay
         ▼
  (5) Evaluation     exit code / output → status
         ▼
@@ -121,6 +124,49 @@ Only test packages that (transitively) import the package of the mutated file
 default on, v0.5) only the top-level tests whose own coverage contains the
 mutant run, and only in the packages that have such a test; see
 "Per-test coverage" in [DECISIONS.md](DECISIONS.md).
+
+### 3.3 Mutant schemata (`-schemata`)
+
+Rebuilding a large package per mutant can cost several times the test run.
+With `-schemata` (`internal/schema`) every package with runnable mutants
+gets **one schema version** of its mutated files: each mutant becomes a
+run-time switch around the smallest node that can carry it, written as
+byte-level insertions into the original source:
+
+- **expression form** for a non-constant value expression (binary, unary
+  except `&`/`<-`, call, parenthesised expression, typed composite literal)
+  whose type can be spelled at that position:
+  `func() T { if _mutatestOn("id") { return <mutated> }; return <original> }()`
+- **statement form** for an expression, inc/dec, send, return or `=`/`op=`
+  statement directly in a block or case clause:
+  `if _mutatestOn("id") { <mutated> } else { <original> }`
+
+Every copy of the node text starts with `/*line <file>:<line>:<col>*/`, so
+positions (panics, `t.Errorf`, stack traces) still name the original lines
+even when the node spans several lines. An extra overlay file
+(`zz_mutatest_schema.go`) declares `_mutatestOn`, which compares the mutant
+ID with the environment variable `MUTATEST_MUTANT` read once at package
+initialisation; unset/empty = original behaviour, exactly one mutant active
+per run. The prefix `_mutatest` gets a number if it occurs in a file of the
+package directory.
+
+Not switchable → the mutant keeps its own overlay (§3 step 4): constants
+that must stay constant (climbing from a constant only reaches a `:=`
+statement, a header of `for`/`if`/`switch`, a declaration, …), expressions
+containing `recover()`, the call of `defer`/`go`, types that cannot be
+written (unnamed structs, non-empty interface literals, unexported types
+of other packages, shadowed names). The schema is type-checked in-process
+(`go/types`); each error is attributed to the innermost guard (or the one
+mutated copy) containing it and that mutant falls back; an error outside
+every guard makes the whole package fall back.
+
+Before the mutants, the selected tests run once with the schema build and
+no mutant active ("baseline-schemata" in `-log-out`). This compiles the
+schema into the go build cache, so every mutant run only links and tests.
+If it fails, the failing schema packages fall back to per-mutant overlays
+(warning). Its test times raise the automatic timeouts (guards cost a
+little). Statuses mean the same as without schemata: the same `go test`
+command with the same package/test selection runs per mutant.
 
 ## 4. Mutators (mutation operators)
 
@@ -211,6 +257,8 @@ mutatest [flags] -tests dirs | *_test.go files
   -baseline-timeout d timeout of the baseline run (default 10m)
   -uncovered          also list mutants in unexecuted code (NOT_COVERED, never run)
   -per-test           run each mutant only with the tests that execute it (default true)
+  -schemata           mutant schemata (opt-in): compile each package once with all
+                      switchable mutants, select one per run via MUTATEST_MUTANT
   -test-output        print a failing baseline's test output (hidden by default)
   -log-out dir        write every test log to dir, one file per test
   -json file          write a JSON report ("-": JSON to stdout)
@@ -220,9 +268,7 @@ mutatest [flags] -tests dirs | *_test.go files
   -v                  verbose output
 ```
 
-Planned, not implemented: `-schemata` (compile all mutants of a
-package into one test binary once and select the mutant at run time;
-TODO.md v0.4 #12); `-diff ref` (only lines changed relative to a
+Planned, not implemented: `-diff ref` (only lines changed relative to a
 git ref, CI mode; TODO.md v0.5 #2); `-skip-failing` (top-level tests that
 already fail in the baseline are ignored for the whole run instead of
 aborting it; see §8 and TODO.md v0.5 #11). Further idea, not scheduled in
@@ -255,6 +301,7 @@ internal/discover/    run go list -json, build package/file graph, pick the main
 internal/coverage/    baseline run, per-test coverage (test binaries), parse coverprofile (own parser)
 internal/mutator/     Mutator interface + one file per mutator family
 internal/mutant/      generate mutants (AST + types), apply byte patch, IDs
+internal/schema/      mutant schemata: guards for many mutants in one overlay (-schemata)
 internal/overlay/     temp directory, write mutated file + overlay.json, cleanup
 internal/runner/      worker pool, run go test, timeout, determine status
 internal/report/      text and JSON report, score, threshold

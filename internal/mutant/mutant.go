@@ -10,6 +10,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -264,7 +265,7 @@ func generatePackage(res *discover.Result, pkg *discover.Package, opts Options) 
 	}
 	var typeErr error
 	conf := types.Config{
-		Importer: safeImporter{importer.ForCompiler(fset, "gc", res.Lookup(pkg)).(types.ImporterFrom)},
+		Importer: Importer(fset, res.Lookup(pkg)),
 		Error: func(err error) {
 			if te, ok := err.(types.Error); ok && !mutated[te.Fset.Position(te.Pos).Filename] {
 				return
@@ -358,6 +359,13 @@ func semanticKey(fset *token.FileSet, src []byte, info *types.Info, pkg *types.P
 		return fmt.Sprintf("ret@%d:%d=%s", rs, re, tv.Value.ExactString())
 	}
 	return ""
+}
+
+// Importer returns the importer used to type-check a main-module package:
+// export data from lookup (discover.Result.Lookup), read by the gc export
+// data reader, with its panics turned into errors (see safeImporter).
+func Importer(fset *token.FileSet, lookup func(path string) (io.ReadCloser, error)) types.Importer {
+	return safeImporter{importer.ForCompiler(fset, "gc", lookup).(types.ImporterFrom)}
 }
 
 // safeImporter turns a panic of the export data reader into an error. The
