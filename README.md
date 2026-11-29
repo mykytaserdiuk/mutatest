@@ -40,21 +40,49 @@ go build -o bin/mutatest ./cmd/mutatest
 
 ```
 mutatest [flags] [packages | directories | *_test.go files]
+mutatest [flags] -tests dir,...  |  -tests x_test.go,...
 ```
 
 | Argument | Meaning |
 |---|---|
 | `./...`, `./pkg/...`, import path | package pattern, like `go test` (default `./...`) |
 | `path/to/dir` | the package in that directory, in whatever module it lives |
-| `path/to/x_test.go` | that package, running **only the Test functions of this file** |
+| `path/to/x_test.go` | same as `-tests path/to/x_test.go`: that package, running **only the Test functions of this file**; mutated is the module code these tests execute, in any package |
 
-A test file selects **tests**, not the code to mutate: every non-test file
-of the package that these tests execute gets mutants, including setup code
-in other files. To mutate only the file under test, add `-files`:
+Directories and package patterns say "mutate this package"; `*_test.go`
+files say "test with these tests" and cannot be mixed with directories or
+patterns in one call (the Test functions of the files would also filter the
+other packages' tests).
+
+### Choosing tests with `-tests`
+
+`-tests` says "test my code with **these tests**": you pick tests, mutatest
+mutates exactly the code of the module that these tests execute — in any
+package, also when the tests live in a folder of their own — and runs the
+selected tests against every mutant (each mutant only with the tests that
+execute it).
+
+| `-tests` entry | Selects |
+|---|---|
+| `path/to/dir` | every test package **below** the directory (recursive, like `dir/...`; e.g. a folder that holds all tests) |
+| `path/to/x_test.go` | that package, running **only the Test functions of this file** (intersected with `-run`) |
 
 ```bash
-mutatest -files energymanagement.go path/to/energymanagement_1_test.go
+mutatest -tests tests/integration                  # all tests below the folder
+mutatest -tests internal/em/energymanagement_1_test.go
 ```
+
+Rules, all checked **before** the baseline runs: every path must exist; a
+directory must contain a `*_test.go` file (like `./...`, `testdata`,
+`vendor`, `.`/`_` directories and nested modules are not searched); a file
+must be a `*_test.go` file with Test functions; all paths must be in one
+module; files and directories cannot be mixed (the Test functions of the
+files would also filter the directories' tests); `-tests` and positional
+arguments are exclusive. A positional `*_test.go` file goes through the same
+checks; positional directories and patterns work as before.
+Code is never selected by file name: a test may exercise setup code in any
+file, and only executed code gets mutants (`-uncovered` adds the rest of the
+packages the tests link).
 
 Flags must come **before** the arguments.
 
@@ -64,7 +92,7 @@ Flags must come **before** the arguments.
 | `-skip regexp` | | skip matching tests |
 | `-tags list` | | build tags for `go list` / `go test` |
 | `-mutators list` | all | comma-separated mutator IDs, see below |
-| `-files globs` | all | only mutate files matching these comma-separated globs: without `/` the base name in any directory (`energymanagement.go`, `*_calc.go`), with `/` the path relative to the module root (`internal/parser/*.go`). Tests are **not** restricted; a typo that matches no file is an error (with hints for `*_test.go` patterns and absolute paths) |
+| `-tests list` | | the tests to run instead of positional arguments: directories (all test packages below) or `*_test.go` files, comma-separated; see [above](#choosing-tests-with--tests) |
 | `-timeout-factor F` | `5` | automatic per-mutant timeout = F × test time of the affected packages (minimum 5s) |
 | `-timeout d` | | fixed per-mutant test timeout, e.g. `30s` (replaces `-timeout-factor`) |
 | `-baseline-timeout d` | `10m` | timeout for the baseline run |
@@ -344,7 +372,8 @@ go test ./...
 ```
 
 `go test -short ./...` skips the end-to-end tests, which run the whole
-pipeline on [testdata/calc](testdata/calc) and
-[testdata/inventory](testdata/inventory) — separate modules with
+pipeline on [testdata/calc](testdata/calc),
+[testdata/inventory](testdata/inventory) and
+[testdata/split](testdata/split) (tests in their own packages, for `-tests`) — separate modules with
 deliberately weak tests. Contributor and agent guidelines are in
 [CLAUDE.md](CLAUDE.md).

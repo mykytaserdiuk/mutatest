@@ -524,7 +524,173 @@ B-numbers are never reused, so references elsewhere stay valid.
 - **Fix idea:** in the test, compare with `filepath.Clean` / `filepath.EvalSymlinks`
   of the expected path.
 
+### B18. An explicit `testdata`, `_x` or `.x` directory passes the early `-tests` check and fails only after discovery
+- **Found by:** review of v0.4-10, 2026-11-29, separate agent.
+- **Problem:** `hasTestFiles` never skips the start directory
+  (`if path == dir { return nil }`), but `go` leaves `./tests/testdata/...`,
+  `./onlyunderscore/_x/...` and `./.hid/...` empty.
+- **Evidence:** in module m1, `mt-new -dry-run -tests tests/testdata` prints
+  "discovering packages…" and then "mutatest: discover: no package of the
+  module containing … matched"; `go list ./tests/testdata/...` reports
+  "matched no packages". Same for `-tests onlyunderscore/_x` and
+  `-tests .hid`. Location: `internal/cli/args.go`, `hasTestFiles`,
+  `path == dir`. README promises "Rules, all checked before the baseline
+  runs … like ./..., testdata … not searched".
+- **Consequence:** the message comes late and does not help; contradicts
+  "wrong paths fail before the baseline" (before `go list`) of Acceptance 4.
+- **Fix idea:** also check the start directory and its path parts below the
+  module root for `testdata`, `_` and `.` prefixes; alternatively call
+  `go list` early for paths that find nothing. Add test cases.
+
+### B19. A symlink to a test directory is wrongly rejected by `-tests`
+- **Found by:** review of v0.4-10, 2026-11-29, separate agent.
+- **Problem:** `filepath.WalkDir` does not follow a symlinked start path,
+  while `os.Stat` reports a directory.
+- **Evidence:** with `ln -s tests linktests`, `mt-new -dry-run -tests
+  linktests` says "no *_test.go file in this directory or below", although
+  `go list ./linktests/...` finds `m1/linktests/a` and `m1/linktests/b`.
+  `-tests linktests/a` and the positional directory work. Location:
+  `internal/cli/args.go`, `hasTestFiles`.
+- **Consequence:** a valid call fails with a wrong message.
+- **Fix idea:** resolve the start path with `filepath.EvalSymlinks` first;
+  add a test case.
+
+### B20. Docs say a positional directory means "mutate this package", but all executed module code is mutated
+- **Found by:** review of v0.4-10, 2026-11-29, separate agent.
+- **Problem:** README.md (around line 52, "Directories and package patterns
+  say "mutate this package""), the former v0.4-10 item ("positional
+  directories … stay "mutate this package"", "mutant.Generate only walks
+  the selected packages") and IDEA §10 (6) are wrong.
+- **Evidence:** `mt-4a61518 -dry-run testdata/split/tests/add` and `mt-new`
+  with the same argument both mutate `calc/calc.go:6`, i.e. code outside
+  the given directory's package. The premise "Generate walks only the
+  selected packages" is false (already true at 4a61518).
+- **Consequence:** readers assume a positional directory mutates only its
+  own package; the real difference to `-tests` is only recursion and the
+  runtime filter.
+- **Fix idea:** README and IDEA: a directory selects the tests of that one
+  package and likewise mutates all executed code of the module.
+
+### B21. Done entry "`-files` filter" in TODO.md still describes the removed flag
+- **Found by:** review of v0.4-10, 2026-11-29, separate agent.
+- **Problem:** the entry still says the flag exists.
+- **Evidence:** TODO.md:825 "### `-files` filter …" with "Improved: With
+  `-files x.go` only that file is mutated"; the code rejects it with "flag
+  provided but not defined: -files". The implementer named this in "To
+  verify".
+- **Consequence:** TODO.md, the single status source, contradicts the code.
+- **Fix idea:** mark the entry "removed in v0.4-10" or point to IDEA §10.
+
+### B22. (suspected) `-tests` in a `go.work` workspace mutates only the module of the tests; docs and invariant 9 are imprecise, no test
+- **Found by:** review of v0.4-10, 2026-11-29, separate agent.
+- **Problem:** in a workspace, code of other workspace modules that the
+  tests execute is not mutated; this is neither documented for `-tests` nor
+  tested. CLAUDE.md invariant 9 says "only the module containing the working
+  directory".
+- **Evidence:** workspace `ws` (modules `app`, `lib`): `-tests app/tests`
+  mutates only `app.go`, never the executed `lib.Add`; called from `ws/lib`
+  it mutates `app`, not the working directory's module. Behaviour measured,
+  matches positional directories; not measured: which reading the owner
+  intends ("the module code these tests execute" can be read differently).
+- **Consequence:** unclear contract; the invariant wording does not match.
+- **Fix idea:** state "the module of the selected tests" in README, IDEA §10
+  and CLAUDE.md invariant 9; add a workspace test case.
+
+### B23. Test gaps for `-tests`
+- **Found by:** review of v0.4-10, 2026-11-29, separate agent.
+- **Problem:** not covered automatically: `-C` together with `-tests`,
+  symlinked directories, explicit `testdata`/`_`/`.` roots, workspaces, the
+  log line "test packages:" for `-tests <file>`, positional directory vs
+  `-tests` with the same directory (recursion), spaces and duplicates in
+  `-tests`.
+- **Evidence:** `TestResolveTargetsTestFileLikeTests` compares two calls that
+  both go through `resolveTestPaths`; a shared error there would show only
+  in `TestResolveTests`. B18 and B19 would not be noticed by any test.
+  Acceptance 3 of the item compared only calc and inventory (no
+  cross-package positional case, no JSON comparison).
+- **Consequence:** regressions in these paths go unnoticed.
+- **Fix idea:** add cases for B18, B19 and `-C` to `TestResolveTestsErrors`
+  / `TestResolveTests`, plus the other gaps listed above.
+
+### B24. Temp directory is left behind on SIGPIPE
+- **Found by:** review of v0.4-10, 2026-11-29, separate agent (older problem,
+  not part of v0.4-10).
+- **Problem:** with output piped to a closing reader the `mutatest-*` temp
+  directory is not removed. Invariant 8 only covers SIGINT/SIGTERM.
+- **Evidence:** `mt-4a61518 -dry-run testdata/calc 2>&1 | head -1` raises
+  the number of `$TMPDIR/mutatest-*` from 53 to 54; with `mt-new` and
+  `| head` empty directories also remain.
+- **Consequence:** piping the output accumulates temp directories.
+- **Fix idea:** ignore or catch SIGPIPE, tolerate write errors on stderr and
+  ensure cleanup via `defer`.
+
 ---
+
+### B25. `remove-call` on logging calls floods the survivors with noise
+- **Found by:** real run on an external project (gobrain, `main` package,
+  `energymanagement_1_test.go` with mutatest 4a61518
+  `-files energymanagement.go`, built with go1.27.4), 2026-11-29.
+- **Problem:** `remove-call` removes logger calls such as
+  `d.ctx.L("prio run started", …)` / `ctx.L(…)`. Tests practically never
+  assert log output, so these mutants always survive.
+- **Evidence:** 18 of 62 `SURVIVED` in that run were removed `ctx.L(…)`
+  calls (e.g. `energymanagement.go:104`, `:158`, `:173`, `:195`, `:216`,
+  `:348`).
+- **Consequence:** almost a third of the survivors are noise; the score is
+  pushed down (60.8 % instead of ~71 % without them and B26) and the real
+  gaps are harder to find. Each such mutant also costs a full test run
+  (median 7.5 min there).
+- **Fix idea:** skip calls to well-known logging APIs (`log.*`, `slog.*`,
+  logger methods like `Debug*`/`Info*`/`Warn*`/`Error*`/`Print*`) and make
+  it configurable for project loggers (e.g. `-skip-calls regexp`, or the
+  config file v0.4-7). Decide and document the rule in IDEA.md;
+  table-driven cases per skipped and per still-mutated call.
+
+### B26. Mutators produce mutants that are always equivalent
+- **Found by:** same run as B25, 2026-11-29. Specific cases of B2.
+- **Problem / evidence:**
+  - `arith` turns `x * -1` into `x / -1`; for integers both are `-x`.
+    4 such `SURVIVED` (`energymanagement.go:193`, `:214`, `:301`, `:379`,
+    `parent.power * -1`).
+  - `const-bool` mutates the result of a function whose result no caller
+    uses (`disableLastLowerPriority` returns `bool`; its only call
+    `m.disableLastLowerPriority(d, m.priorities, i+1)` discards it):
+    `return true → false` (`:385`) and `return false → true` (`:400`)
+    can never be detected.
+- **Consequence:** 6 more false gaps in one 409-line file; users chase
+  tests that cannot exist.
+- **Fix idea:** in `arith`, do not swap `*`↔`/` when one operand is the
+  constant `1` or `-1`; for result mutations, skip unexported functions
+  whose results are discarded at every call site in the package. "No
+  mutation" cases for both in `mutator_test.go`.
+
+### B27. Slow suites make each timeout mutant cost ~36 minutes
+- **Found by:** same run as B25, 2026-11-29.
+- **Problem:** the automatic timeout is `-timeout-factor` (5) × the test
+  time of the affected packages. With a slow suite (minutes, tests wait
+  real seconds) a mutant that deadlocks runs until that limit.
+- **Evidence:** the 3 `TIMEOUT` mutants (removed `m.lock.Unlock()` at
+  `energymanagement.go:136`, `:167`, `:171`) took 2147 s each, together
+  107 of ~517 minutes of mutant run time; `SURVIVED` took 7.5 min median,
+  `KILLED` 26 s median.
+- **Consequence:** a few deadlock mutants dominate the runtime; users do
+  not know they should set `-timeout`.
+- **Fix idea:** base the automatic limit on the time of the tests that
+  actually run for the mutant (per-test data exists since v0.4-1) instead
+  of the whole package; or cap it and print a hint ("slow suite: consider
+  -timeout"). Document in README "Timeouts".
+
+### B28. (reported) Wall time far above the sum of mutant run times
+- **Found by:** same run as B25, 2026-11-29. **Not reproduced.**
+- **Problem:** the run took 8 h 53 min wall time (`time`: 26 % CPU), but
+  the per-mutant `duration_ms` in the JSON report sum to ~517 min, i.e.
+  ~1 h with 9 workers; baseline + per-test coverage took ~10 min.
+- **Possible causes (unchecked):** the machine slept during the overnight
+  run; workers effectively serialised (go build cache / build of a huge
+  `main` package); `duration_ms` not covering build or queue time.
+- **Next step:** reproduce on a machine that does not sleep, log start/end
+  per worker and compare with `duration_ms`; only then decide whether this
+  is a mutatest bug.
 
 ## v0.4 — planned
 
@@ -723,42 +889,15 @@ round.
 - Equivalent mutants: consider heuristics that skip obvious ones
   (e.g. `a > b` vs `a >= b` when both branches return the same value).
 
-### 10. `-tests <dirs|files>` replaces `-files` (owner request 2026-11-29)
-- **Owner's idea:** pick the *tests* (e.g. a folder with all tests), look
-  at what exactly these tests call, mutate that code and run these tests
-  against every mutant. Not implemented yet; implement it as a roadmap
-  item (`/feature-loop v0.4-10`), not as a quick fix.
-- **Already there:** the baseline coverage already records which code of
-  the whole module the selected tests execute (`CoverPkg:
-  res.ModulePath + "/..."` in `internal/pipeline/pipeline.go`), and only
-  executed code gets mutants; a `*_test.go` positional argument already
-  selects its package and its Test functions. Missing: a flag that takes a
-  test folder; mutants in *other* packages than the selected test packages
-  (`mutant.Generate` only walks the selected packages, so tests in a
-  separate folder would mutate nothing of the code they call); the early
-  path checks; removing `-files`.
-- **Change:** the user chooses *tests*, not code: `-tests dir,x_test.go`.
-  A directory selects every test package under it (recursive, like
-  `dir/...`; e.g. a folder that holds all tests); a `*_test.go` file
-  selects its package and only its Test functions. mutatest then mutates
-  exactly the main-module code these tests execute (baseline coverage with
-  `-coverpkg=<module>/...`, any package) and runs the selected tests
-  against each mutant (per mutant only the affected ones). `-files` (glob
-  filter on mutated files) is removed: it answered "which code?", the
-  owner's model is "which tests?".
-- **Better:** one obvious way to say "test my code with these tests"; a
-  test folder no longer needs a package pattern; wrong paths (missing,
-  no `*_test.go` below a directory, outside a module) fail before the
-  baseline instead of after it.
-- **Notes:** without `-tests` the positional arguments keep working as
-  before. `-tests` and positional arguments are exclusive; `*_test.go`
-  files and directories cannot be mixed in one `-tests` (the `-run` filter
-  built from a file's Test functions would also filter the directory's
-  tests).
-
 ---
 
 ## Done
+
+### v0.4 — in progress
+
+| What | How it made the project better |
+|---|---|
+| v0.4-10: `-tests <dirs\|files>` replaces `-files`: a directory selects every test package below it, a `*_test.go` file its package and Test functions (∩ `-run`); mutatest mutates the main-module code those tests execute (any package) and runs only the selected tests per mutant; positional `*_test.go` = `-tests <file>`; wrong paths fail before discovery; `-files` removed; example module `testdata/split` | One obvious way to say "test my code with these tests"; a test folder needs no package pattern; wrong paths fail in ~0 s instead of after the baseline; calc (22 mutants, 77.3 %) and inventory (18, 62.5 %) results and `-dry-run` lists unchanged; gate PASS — verified 2026-11-29, separate agent; open: B18, B19, B20, B21, B22, B23, B24 |
 
 ### `-files` filter (owner request 2026-11-29, outside the roadmap; not reviewed by a separate agent)
 - **What:** new flag `-files globs` restricts which files get mutants

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"mutatest/internal/coverage"
-	"mutatest/internal/mutant"
 	"mutatest/internal/mutator"
 	"mutatest/internal/pipeline"
 	"mutatest/internal/report"
@@ -21,7 +20,7 @@ type options struct {
 	run, skip       string
 	tags            string
 	mutators        string
-	files           string
+	tests           string
 	timeoutFactor   float64
 	timeout         time.Duration
 	baselineTimeout time.Duration
@@ -47,7 +46,7 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	fs.StringVar(&o.skip, "skip", "", "skip tests matching this regexp (like go test -skip)")
 	fs.StringVar(&o.tags, "tags", "", "comma-separated build tags")
 	fs.StringVar(&o.mutators, "mutators", "", "comma-separated mutator IDs (default: all of "+strings.Join(mutator.IDs(), ",")+")")
-	fs.StringVar(&o.files, "files", "", "only mutate files matching these comma-separated globs: without \"/\" the base name (energymanagement.go, *_calc.go), with \"/\" the path relative to the module root (internal/parser/*.go); tests are not restricted")
+	fs.StringVar(&o.tests, "tests", "", "the tests to run, comma-separated: directories (every test package below, like dir/...) or *_test.go files (only their Test functions), not both; mutates the module code these tests execute, in any package; replaces the package arguments")
 	fs.Float64Var(&o.timeoutFactor, "timeout-factor", 5, "automatic per-mutant timeout: this factor × test time of the affected packages (minimum 5s)")
 	fs.DurationVar(&o.timeout, "timeout", 0, "fixed per-mutant test timeout, e.g. 30s (replaces -timeout-factor)")
 	fs.DurationVar(&o.baselineTimeout, "baseline-timeout", coverage.DefaultBaselineTimeout, "timeout for the baseline test run")
@@ -63,11 +62,16 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	fs.BoolVar(&o.verbose, "v", false, "verbose output: progress and all mutants")
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), `usage: mutatest [flags] [packages | directories | *_test.go files]
+       mutatest [flags] -tests dir,...|x_test.go,...
 
 Arguments (default ./...):
   ./pkg/...          package pattern, like go test
   path/to/dir        the package in that directory (any module)
-  path/to/x_test.go  that package, running only the Test functions of this file
+  path/to/x_test.go  same as -tests path/to/x_test.go: that package, running only
+                     the Test functions of this file (not mixable with the above)
+
+-tests picks the tests instead: every test package below a directory, or the
+Test functions of *_test.go files; mutated is the module code they execute.
 
 Flags must come before the arguments.
 
@@ -81,12 +85,20 @@ Flags must come before the arguments.
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 
 	o.patterns = fs.Args()
+	if set["tests"] {
+		switch {
+		case len(o.patterns) > 0:
+			return o, usageError(stderr, fmt.Errorf("-tests and package or path arguments (%s) are exclusive; put the paths into -tests", strings.Join(o.patterns, " ")))
+		case len(splitList(o.tests)) == 0:
+			return o, usageError(stderr, errors.New("-tests needs at least one directory or *_test.go file"))
+		}
+	}
 	for _, p := range o.patterns {
 		if strings.HasPrefix(p, "-") {
 			return o, usageError(stderr, fmt.Errorf("flag %s after the packages; flags must come first", p))
 		}
 	}
-	if len(o.patterns) == 0 {
+	if len(o.patterns) == 0 && !set["tests"] {
 		o.patterns = []string{"./..."}
 	}
 	switch {
@@ -103,9 +115,6 @@ Flags must come before the arguments.
 	case o.threshold < 0 || o.threshold > 100:
 		return o, usageError(stderr, errors.New("-threshold must be between 0 and 100"))
 	}
-	if err := mutant.ValidateFilePatterns(splitList(o.files)); err != nil {
-		return o, usageError(stderr, fmt.Errorf("-files: %w", err))
-	}
 	return o, nil
 }
 
@@ -118,9 +127,18 @@ func usageError(stderr io.Writer, err error) error {
 // pipeline configuration that logs to stderr.
 func (o options) config(stderr io.Writer) (pipeline.Config, error) {
 	logf := func(format string, args ...any) { fmt.Fprintf(stderr, format+"\n", args...) }
-	t, err := resolveTargets(o.dir, o.patterns, o.run)
+	var t target
+	var err error
+	if o.tests != "" {
+		t, err = resolveTests(o.dir, splitList(o.tests), o.run)
+	} else {
+		t, err = resolveTargets(o.dir, o.patterns, o.run)
+	}
 	if err != nil {
 		return pipeline.Config{}, err
+	}
+	if o.tests != "" {
+		logf("test packages: %s (module %s)", strings.Join(t.patterns, " "), t.dir)
 	}
 	if len(t.tests) > 0 {
 		logf("selected tests: %s", strings.Join(t.tests, ", "))
@@ -132,7 +150,6 @@ func (o options) config(stderr io.Writer) (pipeline.Config, error) {
 		Skip:          o.skip,
 		Tags:          o.tags,
 		Mutators:      splitList(o.mutators),
-		Files:         splitList(o.files),
 		TimeoutFactor: o.timeoutFactor,
 		Timeout:       o.timeout,
 		BaseTimeout:   o.baselineTimeout,
