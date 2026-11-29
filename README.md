@@ -49,10 +49,20 @@ mutatest [flags] -tests dir,...  |  -tests x_test.go,...
 | `path/to/dir` | the package in that directory, in whatever module it lives |
 | `path/to/x_test.go` | same as `-tests path/to/x_test.go`: that package, running **only the Test functions of this file**; mutated is the module code these tests execute, in any package |
 
-Directories and package patterns say "mutate this package"; `*_test.go`
-files say "test with these tests" and cannot be mixed with directories or
-patterns in one call (the Test functions of the files would also filter the
-other packages' tests).
+A directory or package pattern selects **which tests run** (the tests of
+that package, or of the matched packages); like with `-tests`, mutated is
+all code of the module that these tests execute — also outside that
+package (e.g. `testdata/split/tests/add` mutates `calc/calc.go`, which its
+test calls). The difference to `-tests dir` is only that a positional
+directory is not recursive. `*_test.go` files cannot be mixed with
+directories or patterns in one call (the Test functions of the files would
+also filter the other packages' tests).
+
+In a `go.work` workspace the go commands run in the root of the module
+that contains the given directories or test files, and only **that
+module** is mutated — code of other workspace modules that the tests
+execute is not (with `-tests app/tests`, `lib.Add` called from the tests
+stays unmutated, wherever you start mutatest).
 
 ### Choosing tests with `-tests`
 
@@ -249,19 +259,37 @@ report are the same; `-dry-run` is not affected.
 Mutants that cannot be switched at run time keep their own build:
 constants in `:=` statements or declarations, mutants in `for`/`if`/`switch`
 headers, expressions with `recover()`, types that cannot be written at the
-spot, and every guard that does not type-check. The console tells how many
+spot, and every guard that does not type-check.
+
+**Evaluation order.** An expression guard is a function call, and Go
+compilers evaluate the calls of an expression before its plain operands. A
+guard around `counter*2` in `counter*2 + bump()` would therefore read
+`counter` *before* `bump()` changes it, while the original reads it after —
+the original code would behave differently even with no mutant active. So
+a guard that reads a variable is only placed where the rest of the
+expression (up to its statement) has no other call or receive; otherwise
+mutatest guards a larger expression that contains the call, or the whole
+statement, or falls back to a per-mutant overlay ("guard would change the
+evaluation order"). The rule is conservative (every variable and every
+non-conversion call counts). As a second safeguard the schema baseline must
+pass; if it does not, every mutant of the affected packages falls back to
+its own overlay with a warning that names the cause, e.g.
+`warning: the baseline fails with the schema build (first failing test:
+example.com/m.TestOrder); per-mutant overlays for example.com/m`. The console tells how many
 mutants were switched and why the others were not:
 
 ```
-schemata: 10 of 14 mutants switched at run time in 1 packages; 4 with per-mutant overlays (constant expression: 2, guard does not type-check: 2)
+schemata: 20 of 24 mutants switched at run time in 1 packages; 4 with per-mutant overlays (constant expression: 2, guard does not type-check: 2)
 ```
 
 Measured on a module whose package takes ~9 s to build and ~0.3 s to test
 (9 mutants, `-workers 1`): 106 s without, 57 s with `-schemata` (the
 mutant phase drops from ~70 s to ~17 s: one schema build of ~7 s plus
 ~0.4 s per switched mutant; discovery and the coverage baseline are
-unchanged). On `testdata/calc` and `testdata/inventory` the statuses are
-identical.
+unchanged). On `testdata/calc`, `testdata/inventory` and
+`testdata/schemata` (which includes the `counter*2 + bump()` case) the
+statuses with and without `-schemata` are identical (`TestSchemata`); that
+is a test on these examples, not a proof for every program.
 
 ## Mutators
 
@@ -386,7 +414,9 @@ counts per status are `summary.killed`, …, `summary.skipped` and
 - your files on disk — mutants only exist in a temp directory and reach the
   compiler through `-overlay`;
 - dependencies, the standard library, `vendor/` and `replace`d modules;
-- in a `go.work` workspace, modules other than the one you point at;
+- in a `go.work` workspace, modules other than the one that contains the
+  given directories or test files (without paths: the one containing the
+  working directory or `-C`), even if the tests execute their code;
 - code the selected tests never execute (unless `-uncovered` lists it, and
   even then it is never run);
 - `_test.go` files, generated files (`// Code generated … DO NOT EDIT.`),
@@ -401,8 +431,8 @@ counts per status are `summary.killed`, …, `summary.skipped` and
   parallel; use `-workers 1` then.
 - Every mutant rebuilds the mutated package unless `-schemata` switches it
   at run time; with `-schemata` the extra guards make the code a little
-  slower and the evaluation order of plain operand reads relative to calls
-  is only kept as far as the Go spec defines it.
+  slower, and mutants whose guard could change the evaluation order (see
+  [Mutant schemata](#mutant-schemata--schemata)) keep their own build.
 - mutatest reads your code with the Go version it was built with. If your
   module needs a newer Go (e.g. `go 1.27`), files using newer syntax are
   skipped with a warning; rebuild mutatest with your version:

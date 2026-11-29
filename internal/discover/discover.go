@@ -61,6 +61,11 @@ type listPackage struct {
 // Load runs `go list` in dir for the given package patterns. It also builds
 // export data for every package, which is used later for type-checking.
 func Load(ctx context.Context, dir, tags string, patterns []string) (*Result, error) {
+	return LoadEnv(ctx, dir, tags, patterns, nil)
+}
+
+// LoadEnv is Load with extra environment variables (KEY=value) for go list.
+func LoadEnv(ctx context.Context, dir, tags string, patterns, env []string) (*Result, error) {
 	args := []string{"list", "-e", "-json", "-deps", "-test", "-export"}
 	if tags != "" {
 		args = append(args, "-tags", tags)
@@ -69,6 +74,9 @@ func Load(ctx context.Context, dir, tags string, patterns []string) (*Result, er
 
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = dir
+	if len(env) > 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

@@ -89,6 +89,17 @@ func Err(err error) error {
 	}
 	return nil
 }
+
+var counter int
+
+func bump() int { counter++; return 1 }
+
+func Order() int { return counter*2 + bump() }
+
+func OrderDefine() int {
+	x, y := counter * 3, bump()
+	return x + y
+}
 `
 
 // form returns "expr" or "stmt" for a switched mutant, from the schema text.
@@ -147,6 +158,11 @@ func TestBuild(t *testing.T) {
 		{"arith|len(xs) / i", "expr"},
 		{"if-err|false && (err != nil)", "expr"},
 		{"logical|a || b", "expr"}, // a || b && c regrouped: guards the whole a && b && c
+		// B30: a guard around counter*2 alone would run before bump(); the
+		// whole counter*2 + bump() is guarded instead (checked below).
+		{"arith|counter/2", "expr"},
+		{"arith|counter*2 - bump()", "expr"}, // the call is inside the guard
+		{"arith|counter / 3", ReasonOrder},   // := statement: no statement form either
 	}
 	byKey := make(map[string][]mutant.Mutant)
 	for _, m := range ms {
@@ -176,6 +192,11 @@ func TestBuild(t *testing.T) {
 	// the whole expression, not the inner a && b.
 	if !regexp.MustCompile(`a \|\| b && c \}; (if _mutatestOn\("[0-9a-f]+"\) \{ return /\*line [^*]*\*/[^}]*\}; )*return /\*line [^*]*\*/a && b && c \}\(\)`).Match(schemaSrc) {
 		t.Errorf("a || b && c is not guarded as a whole:\n%s", schemaSrc)
+	}
+	// B30: counter*2 is never guarded on its own, only together with bump().
+	if regexp.MustCompile(`return /\*line [^*]*\*/counter\*2 \}\(\)`).Match(schemaSrc) ||
+		!regexp.MustCompile(`counter/2 \+ bump\(\) \}; `).Match(schemaSrc) {
+		t.Errorf("counter*2 is guarded apart from bump():\n%s", schemaSrc)
 	}
 	if len(plan.Switched)+len(plan.Fallback) != len(ms) {
 		t.Errorf("switched %d + fallback %d != %d mutants", len(plan.Switched), len(plan.Fallback), len(ms))

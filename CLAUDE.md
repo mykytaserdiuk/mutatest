@@ -91,13 +91,19 @@ Milestones and progress go into TODO.md, not into this file.
    entire process group.
 7. **Deterministic output:** mutants sorted by (file, offset, mutator ID),
    stable mutant IDs.
-8. **Always clean up temp directories** (also on SIGINT/SIGTERM), except with `-keep`.
+8. **Always clean up temp directories** (also on SIGINT/SIGTERM and when the
+   output pipe closes — SIGPIPE is ignored, EPIPE cancels the run), except
+   with `-keep`. go commands get `GOTMPDIR` inside the workspace, so their
+   `go-build*` directories go with it.
 9. `_test.go`, generated files, cgo files and code outside the main module are
    never mutated. **Dependencies are never touched**: only packages with
    `Module.Main == true` from `go list` qualify (stdlib, module cache,
    `vendor/` and `replace`d modules have `Main == false`). In a `go.work`
-   workspace only the module containing the working directory is mutated
-   (`discover.selectModule`).
+   workspace only the module containing the working directory of the go
+   commands is mutated (`discover.selectModule`); with path arguments or
+   `-tests` that is the root of the module containing the given
+   directories/test files, so it is the module of the selected tests, not
+   the directory mutatest was started in (B22).
 
 ## Code conventions
 

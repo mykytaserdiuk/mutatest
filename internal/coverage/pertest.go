@@ -37,6 +37,7 @@ type PerTestConfig struct {
 	TmpDir   string        // test binaries, profiles and coverage data go here
 	Timeout  time.Duration // -test.timeout of one test (0: DefaultBaselineTimeout)
 	Workers  int           // tests run in parallel (<= 0: 1)
+	Env      []string      // extra environment variables (KEY=value) for go test -c
 }
 
 // PackageTests is the per-test coverage of one test package.
@@ -263,6 +264,9 @@ func buildTest(ctx context.Context, cfg PerTestConfig, pkg, bin string) error {
 	args = append(args, pkg)
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = cfg.Dir
+	if len(cfg.Env) > 0 {
+		cmd.Env = append(os.Environ(), cfg.Env...)
+	}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("build test binary: %v: %s", err, firstLine(out))
 	}

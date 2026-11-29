@@ -29,11 +29,25 @@ func NewWorkspace(keep bool) (*Workspace, error) {
 	if err != nil {
 		return nil, fmt.Errorf("overlay: %w", err)
 	}
+	if err := os.Mkdir(filepath.Join(dir, goTmpDir), 0o700); err != nil {
+		os.RemoveAll(dir)
+		return nil, fmt.Errorf("overlay: %w", err)
+	}
 	return &Workspace{dir: dir, keep: keep}, nil
 }
 
+// goTmpDir is the subdirectory used as GOTMPDIR (see Env).
+const goTmpDir = "gotmp"
+
 // Dir returns the absolute path of the workspace.
 func (w *Workspace) Dir() string { return w.dir }
+
+// Env returns the environment for go commands of the run: GOTMPDIR inside
+// the workspace, so the go-build* work directories of a go command killed
+// by SIGINT are removed together with the workspace (B34).
+func (w *Workspace) Env() []string {
+	return []string{"GOTMPDIR=" + filepath.Join(w.dir, goTmpDir)}
+}
 
 type overlayFile struct {
 	Replace map[string]string

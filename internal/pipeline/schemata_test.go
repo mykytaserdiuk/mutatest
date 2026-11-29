@@ -19,8 +19,9 @@ import (
 // once with one build per mutant and once with mutant schemata: every
 // mutant must get the same status. testdata/schemata covers the fallback
 // (constant expression, guard that does not type-check), single
-// evaluation of f() < g() and panic line numbers after a guarded
-// statement over two lines.
+// evaluation of f() < g(), the order of a variable read and a call that
+// changes it (counter*2 + bump(), B30) and panic line numbers after a
+// guarded statement over two lines.
 func TestSchemata(t *testing.T) {
 	if testing.Short() {
 		t.Skip("end-to-end test runs go test once per mutant")
@@ -68,9 +69,12 @@ func TestSchemata(t *testing.T) {
 			if name != "schemata" {
 				return
 			}
-			// 14 mutants: NewPoint's Y (2) does not type-check as a guard,
-			// Count's n := 0 (2) is a constant in a := statement.
-			want := "schemata: 10 of 14 mutants switched at run time in 1 packages; 4 with per-mutant overlays (" +
+			// 24 mutants: NewPoint's Y (2) does not type-check as a guard,
+			// Count's n := 0 (2) is a constant in a := statement. Order's
+			// mutants must all be switched: a guard that changes the
+			// evaluation order (B30) makes TestOrder fail in the schema
+			// baseline, and the whole package falls back to overlays.
+			want := "schemata: 20 of 24 mutants switched at run time in 1 packages; 4 with per-mutant overlays (" +
 				schema.ReasonConstant + ": 2, " + schema.ReasonTypeCheck + ": 2)"
 			if summary != want {
 				t.Errorf("summary\n got  %s\n want %s", summary, want)
@@ -127,6 +131,44 @@ func TestFailedSchemaPackages(t *testing.T) {
 		if fmt.Sprint(got) != fmt.Sprint(tt.want) {
 			t.Errorf("%s: got %v, want %v", tt.name, got, tt.want)
 		}
+	}
+}
+
+func TestSchemaFailure(t *testing.T) {
+	tests := []struct {
+		evs  []gotest.Event
+		want string
+	}{
+		{[]gotest.Event{
+			{Action: "fail", Package: "m/t", Test: "TestX/sub"},
+			{Action: "fail", Package: "m/t", Test: "TestY"},
+			{Action: "fail", Package: "m/t"},
+		}, "first failing test: m/t.TestX/sub"},
+		{[]gotest.Event{
+			{Action: "fail", Package: "m/t", Test: "TestX"},
+			{Action: "build-fail", ImportPath: "m/b [m/t.test]"},
+		}, "build of m/b fails"},
+		{[]gotest.Event{{Action: "fail", Package: "m/t"}}, "failing package: m/t"},
+		{nil, "cause unknown, see the baseline-schemata log with -log-out"},
+	}
+	for _, tt := range tests {
+		if got := schemaFailure(tt.evs); got != tt.want {
+			t.Errorf("schemaFailure = %q, want %q", got, tt.want)
+		}
+	}
+}
+
+func TestRunSummary(t *testing.T) {
+	got := runSummary(12, 4, 90*time.Second, 90*time.Second+20*time.Second, 5*time.Minute)
+	want := "tested 12 mutants in 1m30s (sum of mutant run times 5m0s, 4 workers)"
+	if got != want {
+		t.Errorf("no sleep:\n got  %s\n want %s", got, want)
+	}
+	got = runSummary(900, 9, time.Hour, 8*time.Hour+53*time.Minute, 517*time.Minute)
+	want = "tested 900 mutants in 1h0m0s (sum of mutant run times 8h37m0s, 9 workers); " +
+		"the wall clock advanced 8h53m0s: the computer was probably asleep for about 7h53m0s, which no run time counts"
+	if got != want {
+		t.Errorf("sleep:\n got  %s\n want %s", got, want)
 	}
 }
 

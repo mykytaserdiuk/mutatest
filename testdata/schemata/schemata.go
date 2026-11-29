@@ -40,3 +40,15 @@ func Pick(xs []int, i int) int {
 func All(a, b, c bool) bool {
 	return a && b && c
 }
+
+var counter int
+
+func bump() int { counter++; return 1 }
+
+// Order: gc calls bump() before it reads the operand counter, so the
+// result is 2*2 + 1. A guard around counter*2 alone would be a call
+// evaluated before bump() and read counter too early (B30).
+func Order() int {
+	counter = 1
+	return counter*2 + bump()
+}

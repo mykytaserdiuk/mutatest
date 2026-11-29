@@ -582,8 +582,15 @@ B-numbers are never reused, so references elsewhere stay valid.
   runtime filter.
 - **Fix idea:** README and IDEA: a directory selects the tests of that one
   package and likewise mutates all executed code of the module.
+- **Note (2026-11-29, while fixing B22/B23, not a fix of this entry):** the
+  README paragraph after the argument table now says that a directory
+  selects the tests and all executed module code is mutated, and
+  `cli.TestPositionalDirectoryLikeTests` shows it for
+  `testdata/split/tests/add`. Still open: the argument table row, IDEA.md
+  and DECISIONS.md decision (6) / "Positional `*_test.go`" entry ("mutate
+  this package").
 
-### B21. Done entry "`-files` filter" in TODO.md still describes the removed flag
+### B21. Done entry "`-files` filter" in TODO.md still describes the removed flag — FIXED (unverified)
 - **Found by:** review of v0.5-10, 2026-11-29, separate agent.
 - **Problem:** the entry still says the flag exists.
 - **Evidence:** TODO.md:825 "### `-files` filter …" with "Improved: With
@@ -592,8 +599,17 @@ B-numbers are never reused, so references elsewhere stay valid.
   verify".
 - **Consequence:** TODO.md, the single status source, contradicts the code.
 - **Fix idea:** mark the entry "removed in v0.5-10" or point to DECISIONS.md.
+- **Done (2026-11-29):** the Done entry "`-files` filter" in TODO.md now
+  has the heading suffix "— REMOVED in v0.5-10" and a first bullet saying
+  the flag no longer exists, that `-tests` replaced it and that the rest is
+  history. No code change (the rejection of `-files` was already tested in
+  `TestParseFlagsTests`).
+- **To verify:** read the Done entry; `go run ./cmd/mutatest -files x.go`
+  still prints "flag provided but not defined: -files"; no other place in
+  TODO.md/README.md/IDEA.md describes `-files` as existing
+  (`grep -n -- '-files' *.md`).
 
-### B22. (suspected) `-tests` in a `go.work` workspace mutates only the module of the tests; docs and invariant 9 are imprecise, no test
+### B22. (suspected) `-tests` in a `go.work` workspace mutates only the module of the tests; docs and invariant 9 are imprecise, no test — FIXED (unverified)
 - **Found by:** review of v0.5-10, 2026-11-29, separate agent.
 - **Problem:** in a workspace, code of other workspace modules that the
   tests execute is not mutated; this is neither documented for `-tests` nor
@@ -607,8 +623,23 @@ B-numbers are never reused, so references elsewhere stay valid.
 - **Consequence:** unclear contract; the invariant wording does not match.
 - **Fix idea:** state "the module of the selected tests" in README, DECISIONS.md
   and CLAUDE.md invariant 9; add a workspace test case.
+- **Done (2026-11-29):** behaviour kept, contract documented: README
+  (positional arguments section and "What is never mutated"), DECISIONS.md
+  ("Workspaces: the module of the selected tests is mutated", with the
+  reason) and CLAUDE.md invariant 9 now say "the module that contains the
+  given directories/test files (the working directory of the go
+  commands)". New end-to-end test `cli.TestTestsInWorkspace`: temp
+  workspace `app`+`lib`, `-tests app/tests` with `-C ws` and `-C ws/lib`
+  lists only mutants of `example.com/app`, although the test executes
+  `lib.Add`.
+- **To verify:** the owner still has to confirm that this reading is
+  intended (the entry was "suspected"/unclear contract); run
+  `go test -run TestTestsInWorkspace ./internal/cli/`; check the docs
+  against the measured behaviour, also for positional directories in a
+  workspace (not covered by the new test) and for a call without paths
+  from inside `lib`.
 
-### B23. Test gaps for `-tests`
+### B23. Test gaps for `-tests` — FIXED (unverified)
 - **Found by:** review of v0.5-10, 2026-11-29, separate agent.
 - **Problem:** not covered automatically: `-C` together with `-tests`,
   symlinked directories, explicit `testdata`/`_`/`.` roots, workspaces, the
@@ -623,8 +654,28 @@ B-numbers are never reused, so references elsewhere stay valid.
 - **Consequence:** regressions in these paths go unnoticed.
 - **Fix idea:** add cases for B18, B19 and `-C` to `TestResolveTestsErrors`
   / `TestResolveTests`, plus the other gaps listed above.
+- **Done (2026-11-29):** new tests: `TestConfigTests`
+  (`internal/cli/flags_test.go`, through `parseFlags`+`config`): `-C` with
+  a relative `-tests` directory and with a relative test file from below
+  the root, spaces and duplicates in the list (`" suite , suite ,"` →
+  one `./suite/...`), the log lines "test packages: …" (also for
+  `-tests <file>`) and "selected tests: …", a positional directory
+  (`./suite/deep`, not recursive) vs. `-tests` with the same directory
+  (`./suite/deep/...`), each with explicit expected values instead of
+  comparing two calls. `TestPositionalDirectoryLikeTests`
+  (`internal/cli/cli_test.go`, end-to-end with `pipeline.List` on
+  `testdata/split/tests/add`): positional directory and `-tests` give the
+  same mutant IDs, and both include `calc/calc.go` (cross-package
+  positional case). Workspace: `TestTestsInWorkspace` (B22).
+- **To verify:** not covered on purpose: symlinked directories (B19) and
+  explicit `testdata`/`_`/`.` roots (B18) — both bugs are still open, a
+  test for them would fail today; add the cases when B18/B19 are fixed.
+  No JSON comparison of a full run between positional and `-tests` (only
+  the `-dry-run` mutant list). Check that the new tests fail when the
+  respective code is broken (e.g. drop `appendUnique` in `buildTarget`, or
+  the `-C` base in `config`).
 
-### B24. Temp directory is left behind on SIGPIPE
+### B24. Temp directory is left behind on SIGPIPE — FIXED (unverified)
 - **Found by:** review of v0.5-10, 2026-11-29, separate agent (older problem,
   not part of v0.5-10).
 - **Problem:** with output piped to a closing reader the `mutatest-*` temp
@@ -635,6 +686,22 @@ B-numbers are never reused, so references elsewhere stay valid.
 - **Consequence:** piping the output accumulates temp directories.
 - **Fix idea:** ignore or catch SIGPIPE, tolerate write errors on stderr and
   ensure cleanup via `defer`.
+- **Done (2026-11-29):** `cli.Main` ignores SIGPIPE
+  (`signal.Ignore(syscall.SIGPIPE)`), so a write to a closed stdout/stderr
+  returns EPIPE instead of killing the process; stdout and stderr are
+  wrapped in `pipeWriter`, which cancels the run's context on EPIPE, so the
+  pipeline stops like after SIGINT and the deferred workspace cleanup runs.
+  Test `TestBrokenPipeCleanup` (`internal/cli/cli_test.go`): re-runs the
+  test binary as mutatest (`-dry-run testdata/calc`) with stdout+stderr on
+  a pipe that is closed after the first line and its own `TMPDIR`; fails
+  if the child is killed by a signal or a `mutatest-*` directory remains
+  (fails without `signal.Ignore`, checked). Manual: `TMPDIR=… mt -dry-run
+  testdata/calc 2>&1 | head -1` (and `2>/dev/null | head -1`): old binary
+  leaves 1 directory, new 0. CLAUDE.md invariant 8 mentions it.
+- **To verify:** a full run (not `-dry-run`) piped into `head -1`: the run
+  must stop soon (EPIPE on the next progress line cancels it) and leave no
+  `mutatest-*`/`go-build*`; exit code is 1 then (write error) — check that
+  this is acceptable; Windows has no SIGPIPE (test skipped there).
 
 ---
 
@@ -771,7 +838,7 @@ B-numbers are never reused, so references elsewhere stay valid.
   (build time) is unchanged and dominates for fast tests (15 s for a 5 s
   test limit).
 
-### B28. (reported) Wall time far above the sum of mutant run times
+### B28. (reported) Wall time far above the sum of mutant run times — FIXED (unverified)
 - **Found by:** same run as B25, 2026-11-29. **Not reproduced.**
 - **Problem:** the run took 8 h 53 min wall time (`time`: 26 % CPU), but
   the per-mutant `duration_ms` in the JSON report sum to ~517 min, i.e.
@@ -782,8 +849,25 @@ B-numbers are never reused, so references elsewhere stay valid.
 - **Next step:** reproduce on a machine that does not sleep, log start/end
   per worker and compare with `duration_ms`; only then decide whether this
   is a mutatest bug.
+- **Done (2026-11-29, diagnosis, the reported run was not reproduced):**
+  every `duration_ms` and the phase times are measured with Go's monotonic
+  clock, which on macOS does not advance while the computer sleeps; `time`
+  measures wall-clock time. That explains the report if the machine slept
+  overnight. `pipeline.Run` now logs after the mutant phase "tested N
+  mutants in <run time> (sum of mutant run times <sum>, <W> workers)" and,
+  if the wall clock advanced more than max(1 min, 10 %) beyond the
+  monotonic clock, "the wall clock advanced …: the computer was probably
+  asleep for about …, which no run time counts" (`runSummary`, test
+  `TestRunSummary` with the reported numbers).
+- **To verify:** reproduce: start a run on a slow module, put the Mac to
+  sleep for a few minutes, wake it; the summary must name the sleep. Run
+  on a machine that does not sleep and compare run time × workers with
+  the sum: a large gap there would mean serialised workers (still open,
+  not investigated). Whether the build/queue time per mutant is part of
+  `duration_ms`: build yes (`runner.Run` times the whole `go test`), queue
+  time no.
 
-### B30. With `-schemata`, expression guards change the evaluation order of the original code; statuses differ
+### B30. With `-schemata`, expression guards change the evaluation order of the original code; statuses differ — FIXED (unverified)
 - **Found by:** review of v0.4-12, 2026-11-29, separate agent.
 - **Problem:** the expression guard `func() T {…}()` turns an ordinary
   operand into a function call. gc evaluates calls before ordinary
@@ -811,8 +895,30 @@ B-numbers are never reused, so references elsewhere stay valid.
   Alternatively always use the statement form when the expression contains
   further calls. Add the regression case `x*2 + bump()` to
   `testdata/schemata`.
+- **Done (2026-11-29):** `internal/schema/schema.go`: new
+  `analyzer.keepsOrder` (with `readsVar`), called in `guardFor` before an
+  expression guard is accepted. A guard that reads any variable is only
+  placed if the rest of the enclosing expression up to its statement or
+  declaration (other statements, e.g. `if` init or bodies, and function
+  literal bodies excluded) has no call except conversions and no receive;
+  otherwise the search climbs to the next enclosing node (an expression
+  that contains the call, the statement form) or the mutant falls back
+  with the new reason `ReasonOrder` ("guard would change the evaluation
+  order"). Tests: `TestBuild` cases `Order` (`counter*2 + bump()`: the
+  `*` mutant is guarded only together with `bump()`, regex check) and
+  `OrderDefine` (`x, y := counter * 3, bump()` → `ReasonOrder`); both fail
+  without the check (checked by disabling it). End-to-end: B32.
+- **To verify:** the reviewer's original module (`return counter*2 +
+  bump()`, `F=4` with go test) with `-schemata`: `baseline-schemata` log
+  must give the same value and all statuses must equal the run without
+  `-schemata`. Edge cases not covered by a test: method calls with
+  pointer receivers that change a field read elsewhere in the expression,
+  `x[i] = f()` (statement form), map index with a call in the key, a
+  package-level `var v = counter*2 + bump()` (root is the ValueSpec),
+  guards nested in other guards. Measure how many guards the conservative
+  rule loses on `./internal/...`.
 
-### B31. Documentation understates B30 (README, DECISIONS.md)
+### B31. Documentation understates B30 (README, DECISIONS.md) — FIXED (unverified)
 - **Found by:** review of v0.4-12, 2026-11-29, separate agent.
 - **Problem:** the README says the order of reads versus calls is kept only
   as far as the specification defines it; DECISIONS.md calls it
@@ -828,8 +934,20 @@ B-numbers are never reused, so references elsewhere stay valid.
 - **Fix idea:** fix B30. Until then document the deviation and its
   consequence explicitly, and record in TODO.md as a condition before any
   default switch.
+- **Done (2026-11-29):** README "Mutant schemata" has a paragraph
+  "Evaluation order" (why a guard can change the original's behaviour, the
+  rule now applied, the fallback reason, the schema baseline as second
+  safeguard and its new warning), the "identical statuses" sentence now
+  says it is a test on calc/inventory/schemata, not a proof; the
+  Limitations bullet and DECISIONS.md "Semantics" no longer say "only as
+  far as the spec defines it / unspecified anyway" but describe B30 and
+  its fix. Example summary line updated to 20 of 24.
+- **To verify:** read README and DECISIONS.md against the code of B30;
+  decide whether TODO.md needs an explicit condition before `-schemata`
+  becomes the default (e.g. a run on a larger real module with equal
+  statuses) — not added here.
 
-### B32. No test detects a changed evaluation order with `-schemata`
+### B32. No test detects a changed evaluation order with `-schemata` — FIXED (unverified)
 - **Found by:** review of v0.4-12, 2026-11-29, separate agent.
 - **Problem:** `TestSchemata` and `testdata/schemata` check only single
   evaluation (`f() < g()`), not reading a variable versus a call. A likely
@@ -840,8 +958,20 @@ B-numbers are never reused, so references elsewhere stay valid.
 - **Fix idea:** add a case `counter*2 + bump()` with a test that enforces
   the original order to `testdata/schemata`; the statuses of both modes
   must be equal.
+- **Done (2026-11-29):** `testdata/schemata/schemata.go` has `Order`
+  (`counter = 1; return counter*2 + bump()`), `schemata_test.go` has
+  `TestOrder` (expects 5, i.e. bump before the read). `TestSchemata`
+  (`internal/pipeline/schemata_test.go`) now expects "20 of 24 mutants
+  switched …" for testdata/schemata: with a guard that changes the order
+  `TestOrder` fails in the schema baseline, the package falls back and the
+  summary differs — checked by disabling `keepsOrder` (summary "0 of 24
+  … schema build or its baseline fails: 20"). The statuses of both modes
+  are still compared.
+- **To verify:** run `go test -run TestSchemata ./internal/pipeline/`; break
+  `keepsOrder` (return true) and see `TestSchemata/schemata` and
+  `TestBuild` fail.
 
-### B33. Package-level schema fallback discards all switched mutants; the warning is hard to read
+### B33. Package-level schema fallback discards all switched mutants; the warning is hard to read — FIXED (unverified)
 - **Found by:** review of v0.4-12, 2026-11-29, separate agent.
 - **Problem:** one problem in the schema baseline (as in B30) switches the
   whole package to per-mutant overlays; in the reviewer's module `m2` that
@@ -855,8 +985,20 @@ B-numbers are never reused, so references elsewhere stay valid.
   speed is affected, not correctness.
 - **Fix idea:** reword to "baseline fails" and name the first failing test.
   Optionally bisect by mutant instead of discarding whole packages.
+- **Done (2026-11-29, wording part):** the warning in
+  `prepareSchemata` (`internal/pipeline/schemata.go`) now reads "warning:
+  the baseline fails with the schema build (<cause>); per-mutant overlays
+  for <packages>", where `schemaFailure` names the first package that does
+  not build, else the first failing test (`pkg.TestName`), else the first
+  failing package, else points to the `baseline-schemata` log. Test
+  `TestSchemaFailure`.
+- **To verify:** trigger a schema baseline failure (e.g. disable
+  `keepsOrder` on testdata/schemata) and read the warning. **Not done:**
+  bisecting by mutant instead of dropping the whole package (optional part
+  of the fix idea; speed only) — decide whether it stays open as its own
+  item.
 
-### B34. `go-build*` directories remain in `$TMPDIR` after SIGINT (existing behaviour)
+### B34. `go-build*` directories remain in `$TMPDIR` after SIGINT (existing behaviour) — FIXED (unverified)
 - **Found by:** review of v0.4-12, 2026-11-29, separate agent.
 - **Problem:** after SIGINT the `go-build*` working directories of the
   aborted go command stay in `$TMPDIR`. HEAD behaves the same without
@@ -866,6 +1008,23 @@ B-numbers are never reused, so references elsewhere stay valid.
 - **Consequence:** litter in `$TMPDIR`.
 - **Fix idea:** put `GOTMPDIR` into the workspace so the workspace removal
   cleans it up as well.
+- **Done (2026-11-29):** `overlay.NewWorkspace` creates `<workspace>/gotmp`,
+  `Workspace.Env()` returns `GOTMPDIR=<that>`. It is passed to every go
+  command that builds: `discover.LoadEnv` (new, `Load` calls it without
+  env), the coverage baseline (`BaselineConfig.Env`), `go test -c` of the
+  per-test coverage (`PerTestConfig.Env`), and all `runner` runs
+  (`runner.Config.Env`, the schema env var is now appended instead of
+  replacing it). The workspace is now created before discovery
+  (`pipeline.open`), because `go list -export` builds too. Test `TestEnv`
+  (`go env GOTMPDIR` sees it, removed by `Close`). Manual: `kill -INT`
+  after 1/3/6/10 s on testdata/inventory with own `TMPDIR` and empty
+  `GOCACHE`: old binary leaves a `go-build*`, new leaves nothing.
+- **To verify:** SIGINT during each phase (discovery, baseline, per-test
+  coverage, mutants, schema baseline) with a separate `TMPDIR`; `-keep`
+  must keep `gotmp` inside the kept workspace; side effect: with `-keep`
+  a failing discovery now leaves an (empty) workspace and prints "kept
+  temporary files"; `go env GOVERSION` (toolchain check) still runs
+  without `GOTMPDIR` (does not build).
 
 ## v0.4 — planned
 
@@ -1128,6 +1287,16 @@ numbers, same rules; former `v0.4-N` = `v0.5-N`.
 |---|---|
 | v0.4-12: opt-in flag `-schemata`: one schema overlay per package with every mutant guarded by a run-time switch (`MUTATEST_MUTANT`), each package built once; per-mutant overlay fallback for constant expressions, guards that do not type-check and failing schema baselines (per package); schema baseline with the switch off; new package `internal/schema`, `internal/pipeline/schemata.go`, example module `testdata/schemata` | Build-heavy packages get faster without losing mutants: reviewer measured 17.0 s → 6.5 s on a generated build-heavy module (implementer: mutant phase ~70 s → ~17 s); calc (18 of 22 switched) and inventory (16 of 16) statuses and summary identical, `-dry-run` byte-identical, panic lines point to original source, sources unchanged, gate PASS; not yet shown on a real project and `-schemata` must stay opt-in until B30 is fixed — verified 2026-11-29, separate agent; open: B30, B31, B32, B33, B34 |
 
+### Bug fixes 2026-11-29 (manual, not yet verified by a separate agent)
+
+| What | How it made the project better |
+|---|---|
+| B30/B32: `-schemata` places no expression guard that reads a variable when the rest of the expression has a call or receive (`schema.keepsOrder`, reason "guard would change the evaluation order"); regression `Order` in `testdata/schemata` and `internal/schema` | The original code keeps its evaluation order with the switch off (`counter*2 + bump()`), so statuses with and without `-schemata` cannot drift this way; `TestSchemata` now fails if they would |
+| B33: schema baseline warning names the cause (first failing test or build) | The user learns why a package lost the speed-up |
+| B24/B34: SIGPIPE ignored and EPIPE cancels the run; `GOTMPDIR` inside the workspace, workspace created before discovery | `mutatest … \| head` and SIGINT leave no `mutatest-*` / `go-build*` in `$TMPDIR` |
+| B28: summary line after the mutant phase with run time, sum of mutant times and a sleep hint (wall vs. monotonic clock) | Explains wall time far above the sum of `duration_ms` (sleep is not counted) |
+| B21/B22/B23/B31: docs (removed `-files`, workspace contract, schemata order) and tests for `-tests` (`-C`, log lines, duplicates, positional vs. `-tests`, workspace) | TODO.md/README/DECISIONS/CLAUDE.md match the code; regressions in `-tests` resolution are caught |
+
 ### v0.5 — in progress
 
 | What | How it made the project better |
@@ -1137,7 +1306,11 @@ numbers, same rules; former `v0.4-N` = `v0.5-N`.
 | B26 (unverified): no `*`↔`/` swap with constant ±1; no result mutations (`const-bool`, `const-num`, `return-zero`) in unexported functions whose results every caller discards | Fewer always-equivalent false gaps (6 of 62 survivors in the gobrain run were such cases) — not yet verified by a separate agent |
 | B27 (unverified): automatic timeout from the baseline time of the per-test selected tests instead of the whole package; note for slow suites | A hanging mutant in a fast test no longer waits 5× the slowest test of the package (demo: 32 s → 15 s) — not yet verified by a separate agent |
 
-### `-files` filter (owner request 2026-11-29, outside the roadmap; not reviewed by a separate agent)
+### `-files` filter (owner request 2026-11-29, outside the roadmap; not reviewed by a separate agent) — REMOVED in v0.5-10
+- **Removed:** the flag no longer exists (`-files x.go` fails with "flag
+  provided but not defined: -files", checked in `TestParseFlagsTests`). It
+  was replaced by `-tests` (v0.5-10, see the table above and DECISIONS.md
+  "`-tests` replaces `-files`"). The text below is history only.
 - **What:** new flag `-files globs` restricts which files get mutants
   (base-name glob, or module-relative path glob if it contains `/`); tests
   are not restricted. Code: `internal/mutant/mutant.go` (`Options.Files`,

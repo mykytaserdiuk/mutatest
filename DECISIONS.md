@@ -220,6 +220,17 @@ this file is authoritative. What is done and what is open is tracked only in
   the `-run` built from the files' Test functions would silently filter
   the other packages' tests; before, such a mix was accepted. Error
   messages name the argument without the `-tests` prefix.
+- **Workspaces: the module of the selected tests is mutated (B22,
+  2026-11-29, documents the measured behaviour):** with path arguments or
+  `-tests` the go commands run in the root of the module that contains the
+  paths, and `discover.selectModule` keeps only the main module containing
+  that working directory. So in a `go.work` workspace only the module of
+  the selected tests gets mutants; code of other workspace modules that
+  the tests execute is not mutated, and the directory mutatest was started
+  in (`-C`) does not matter. Reason: one run = one module keeps the
+  coverage key (`-coverpkg=<module>/...`), the score and the report about
+  one module; mutating a dependency module is the job of a run in that
+  module. Test: `cli.TestTestsInWorkspace`.
 - **`remove-call` skips logging calls (B25, 2026-11-29):** tests practically
   never assert log output, so removing a log call is a mutant that always
   survives (18 of 62 survivors in a real run). `mutator.RemoveCall.Skip` is a
@@ -305,9 +316,23 @@ this file is authoritative. What is done and what is open is tracked only in
     several lines keep every following position exact.
   - **Semantics:** the original is evaluated exactly once (only one branch
     of the guard runs), short-circuit stays inside the copied text.
-    Expression guards are function literal calls, so the order of plain
-    operand reads relative to calls is only what the Go spec guarantees
-    (it leaves that order unspecified anyway). `recover()` inside an
+    Expression guards are function literal calls, and gc evaluates the
+    calls of an expression before its plain operands: a guard that reads a
+    variable would move that read before the other calls of the
+    expression and change the behaviour of the *original* code even with
+    the switch off (`counter*2 + bump()` gives 2*1+1 instead of 2*2+1;
+    statuses differed between the modes, B30). Therefore an expression
+    guard that reads any variable is only placed if the rest of the
+    expression up to its statement or declaration contains no call (other
+    than a conversion) and no receive; otherwise the search climbs to an
+    enclosing expression that contains the call, to the statement form, or
+    falls back to a per-mutant overlay (reason "guard would change the
+    evaluation order"). Conservative on purpose (locals that no call can
+    change still count): a wrong status costs more than a lost speed-up.
+    Regression cases: `Order`/`OrderDefine` in `internal/schema` and
+    `Order` in `testdata/schemata`, whose statuses must match in both modes
+    with every mutant switched. The schema baseline remains the second
+    safeguard; its warning names the first failing test or build (B33). `recover()` inside an
     expression, the call of `defer`/`go`, `&`/`<-` operands and assignable
     or comma-ok expressions never get an expression guard. A mutant means
     what its mutated file means: `a && b && c` → `a || b && c` regroups to

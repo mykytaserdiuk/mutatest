@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"io"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -211,5 +212,53 @@ func TestParseFlagsTests(t *testing.T) {
 		if _, err := parseFlags(tt.args, &stderr); err == nil || !strings.Contains(stderr.String(), tt.want) {
 			t.Errorf("parseFlags(%q): err = %v, stderr = %q; want an error containing %q", tt.args, err, stderr.String(), tt.want)
 		}
+	}
+}
+
+// TestConfigTests checks -tests through parseFlags and config (B23): -C as
+// base for relative paths, spaces and duplicates in the list, the log lines
+// for a directory and for a test file, and that a positional directory
+// selects only its own package while -tests with the same directory is
+// recursive.
+func TestConfigTests(t *testing.T) {
+	root := newTestsModule(t)
+	tests := []struct {
+		name     string
+		args     []string
+		patterns []string
+		run      string
+		logs     []string
+	}{
+		{"-C with a directory, spaces and duplicates", []string{"-C", root, "-tests", " suite , suite ,"}, []string{"./suite/..."}, "",
+			[]string{"test packages: ./suite/... (module " + root + ")"}},
+		{"-C below the root with a test file", []string{"-C", filepath.Join(root, "suite"), "-tests", "../a/a_test.go"}, []string{"./a"}, "^(TestOne|TestTwo)$",
+			[]string{"test packages: ./a (module " + root + ")", "selected tests: TestOne, TestTwo"}},
+		{"-tests directory is recursive", []string{"-C", root, "-tests", "suite/deep"}, []string{"./suite/deep/..."}, "",
+			[]string{"test packages: ./suite/deep/..."}},
+		{"positional directory is not", []string{"-C", root, "suite/deep"}, []string{"./suite/deep"}, "", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			o, err := parseFlags(tt.args, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var log strings.Builder
+			cfg, err := o.config(&log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Dir != root || !slices.Equal(cfg.Patterns, tt.patterns) || cfg.Run != tt.run {
+				t.Errorf("dir=%s patterns=%v run=%q; want dir=%s patterns=%v run=%q", cfg.Dir, cfg.Patterns, cfg.Run, root, tt.patterns, tt.run)
+			}
+			for _, l := range tt.logs {
+				if !strings.Contains(log.String(), l) {
+					t.Errorf("log does not contain %q:\n%s", l, log.String())
+				}
+			}
+			if tt.logs == nil && strings.Contains(log.String(), "test packages:") {
+				t.Errorf("positional arguments log test packages:\n%s", log.String())
+			}
+		})
 	}
 }

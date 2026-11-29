@@ -112,6 +112,7 @@ type BaselineConfig struct {
 	Patterns []string      // packages to test
 	TmpDir   string        // where the profile is written
 	Timeout  time.Duration // go test -timeout (0: DefaultBaselineTimeout)
+	Env      []string      // extra environment variables (KEY=value) for go test
 }
 
 // Baseline is the outcome of a successful baseline run.
@@ -176,6 +177,9 @@ func RunBaseline(ctx context.Context, cfg BaselineConfig) (*Baseline, error) {
 
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = cfg.Dir
+	if len(cfg.Env) > 0 {
+		cmd.Env = append(os.Environ(), cfg.Env...)
+	}
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out

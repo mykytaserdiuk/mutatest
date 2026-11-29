@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -106,7 +107,7 @@ func Run(ctx context.Context, cfg Config) ([]report.Entry, error) {
 			return nil, err
 		}
 	}
-	rc := runner.Config{Dir: s.dir, Tags: cfg.Tags, Run: cfg.Run, Skip: cfg.Skip}
+	rc := runner.Config{Dir: s.dir, Tags: cfg.Tags, Run: cfg.Run, Skip: cfg.Skip, Env: s.ws.Env()}
 	if cfg.Schemata {
 		if err := s.prepareSchemata(ctx, rc); err != nil {
 			return nil, err
@@ -121,7 +122,33 @@ func Run(ctx context.Context, cfg Config) ([]report.Entry, error) {
 		cfg.logf("note: slow suite, a mutant that hangs may run up to %s before it times out; consider a fixed -timeout", worst.Round(time.Second))
 	}
 
-	return s.runAll(ctx, rc, workers)
+	start := time.Now()
+	entries, err := s.runAll(ctx, rc, workers)
+	if err == nil {
+		end := time.Now()
+		var sum time.Duration
+		for _, e := range entries {
+			sum += e.Duration
+		}
+		// Sub of two time.Now values uses the monotonic clock, which (like
+		// every duration_ms) does not advance while the computer sleeps;
+		// Round(0) strips it and compares wall-clock times (B28).
+		cfg.logf("%s", runSummary(len(entries), workers, end.Sub(start), end.Round(0).Sub(start.Round(0)), sum))
+	}
+	return entries, err
+}
+
+// runSummary describes the mutant phase: its run time, the sum of the
+// mutant run times and, if the wall clock advanced much more than the run's
+// monotonic clock, that the computer was probably asleep (B28).
+func runSummary(n, workers int, mono, wall, sum time.Duration) string {
+	msg := fmt.Sprintf("tested %d mutants in %s (sum of mutant run times %s, %d workers)",
+		n, mono.Round(time.Second), sum.Round(time.Second), workers)
+	if gap := wall - mono; gap > max(time.Minute, mono/10) {
+		msg += fmt.Sprintf("; the wall clock advanced %s: the computer was probably asleep for about %s, which no run time counts",
+			wall.Round(time.Second), gap.Round(time.Second))
+	}
+	return msg
 }
 
 // timeoutPolicy computes the limits of each mutant run.
@@ -258,25 +285,29 @@ func open(ctx context.Context, cfg Config) (_ *session, err error) {
 		}
 	}
 
-	cfg.logf("discovering packages…")
-	res, err := discover.Load(ctx, dir, cfg.Tags, patterns)
-	if err != nil {
-		return nil, err
-	}
-	if w := toolchainWarning(goToolchain(ctx, dir), res.GoVersion, runtime.Version()); w != "" {
-		cfg.logf("warning: %s", w)
-	}
-
+	// The workspace exists before the first go command that builds: its
+	// GOTMPDIR takes the go-build* directories of go commands killed by
+	// SIGINT (B34).
 	ws, err := overlay.NewWorkspace(cfg.Keep)
 	if err != nil {
 		return nil, err
 	}
-	s := &session{cfg: cfg, dir: dir, res: res, ws: ws, logDir: logDir, sources: make(map[string][]byte)}
+	s := &session{cfg: cfg, dir: dir, ws: ws, logDir: logDir, sources: make(map[string][]byte)}
 	defer func() {
 		if err != nil {
 			s.close()
 		}
 	}()
+
+	cfg.logf("discovering packages…")
+	res, err := discover.LoadEnv(ctx, dir, cfg.Tags, patterns, ws.Env())
+	if err != nil {
+		return nil, err
+	}
+	s.res = res
+	if w := toolchainWarning(goToolchain(ctx, dir), res.GoVersion, runtime.Version()); w != "" {
+		cfg.logf("warning: %s", w)
+	}
 
 	cfg.logf("running baseline tests…")
 	baseCfg := coverage.BaselineConfig{
@@ -288,6 +319,7 @@ func open(ctx context.Context, cfg Config) (_ *session, err error) {
 		Patterns: patterns,
 		TmpDir:   ws.Dir(),
 		Timeout:  cfg.BaseTimeout,
+		Env:      ws.Env(),
 	}
 	s.base, err = coverage.RunBaseline(ctx, baseCfg)
 	var baseErr *coverage.BaselineError
@@ -429,6 +461,7 @@ func (s *session) perTestCoverage(ctx context.Context, workers int) error {
 		TmpDir:   dir,
 		Timeout:  s.cfg.BaseTimeout,
 		Workers:  workers,
+		Env:      s.ws.Env(),
 	})
 	if err != nil {
 		return fmt.Errorf("pipeline: per-test coverage: %w", err)
@@ -539,7 +572,7 @@ func (s *session) test(ctx context.Context, rc runner.Config, m mutant.Mutant) (
 	timeouts, mode := s.timeouts, "overlay (one build per mutant)"
 	if s.schema != nil && s.schema.switched[m.ID] {
 		overlayPath, timeouts = s.schema.overlay, s.schema.timeouts
-		rc.Env = []string{schema.EnvVar + "=" + m.ID}
+		rc.Env = append(slices.Clone(rc.Env), schema.EnvVar+"="+m.ID)
 		mode = "schema (" + schema.EnvVar + "=" + m.ID + ")"
 	} else {
 		mutated, err := m.Apply(s.sources[m.File])

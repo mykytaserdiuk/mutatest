@@ -3,7 +3,9 @@ package overlay
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -89,6 +91,38 @@ func TestCloseAndKeep(t *testing.T) {
 	}
 	if _, err := os.Stat(kept.Dir()); err != nil {
 		t.Errorf("kept workspace was removed: %v", err)
+	}
+}
+
+// TestEnv: go commands get a GOTMPDIR inside the workspace, so their
+// go-build* directories go away with it, also after SIGINT (B34).
+func TestEnv(t *testing.T) {
+	ws, err := NewWorkspace(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := ws.Env()
+	if len(env) != 1 || !strings.HasPrefix(env[0], "GOTMPDIR="+ws.Dir()+string(filepath.Separator)) {
+		t.Fatalf("Env = %v, want GOTMPDIR inside %s", env, ws.Dir())
+	}
+	dir := strings.TrimPrefix(env[0], "GOTMPDIR=")
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		t.Fatalf("GOTMPDIR %s does not exist: %v", dir, err)
+	}
+	cmd := exec.Command("go", "env", "GOTMPDIR")
+	cmd.Env = append(os.Environ(), env...)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(out)); got != dir {
+		t.Errorf("go env GOTMPDIR = %q, want %q", got, dir)
+	}
+	if err := ws.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("GOTMPDIR still exists after Close")
 	}
 }
 

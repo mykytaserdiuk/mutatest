@@ -37,3 +37,9 @@ func TestAll(t *testing.T) {
 		t.Error("All is wrong")
 	}
 }
+
+func TestOrder(t *testing.T) {
+	if got := Order(); got != 5 {
+		t.Errorf("Order = %d, want 5 (bump runs before counter is read)", got)
+	}
+}

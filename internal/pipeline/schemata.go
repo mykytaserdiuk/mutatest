@@ -86,7 +86,7 @@ func (s *session) prepareSchemata(ctx context.Context, rc runner.Config) error {
 			test = coverage.DefaultBaselineTimeout
 		}
 		brc := rc
-		brc.Env = []string{schema.EnvVar + "="}
+		brc.Env = append(slices.Clone(rc.Env), schema.EnvVar+"=")
 		out, err := runner.Run(ctx, brc, path, pkgs, runner.Limit{Test: test, Kill: 2 * test})
 		if err != nil {
 			return err
@@ -106,7 +106,7 @@ func (s *session) prepareSchemata(ctx context.Context, rc runner.Config) error {
 			break
 		}
 		drop := failedSchemaPackages(out.Events, plans, s.res.Affected)
-		s.cfg.logf("warning: the tests fail with the schema build (%s); per-mutant overlays for %s", out.Status, strings.Join(drop, ", "))
+		s.cfg.logf("warning: the baseline fails with the schema build (%s); per-mutant overlays for %s", schemaFailure(out.Events), strings.Join(drop, ", "))
 		for _, pkg := range drop {
 			reasons["schema build or its baseline fails"] += len(plans[pkg].Switched)
 			delete(plans, pkg)
@@ -127,6 +127,34 @@ func (s *session) prepareSchemata(ctx context.Context, rc runner.Config) error {
 	}
 	s.cfg.logf("%s", msg)
 	return nil
+}
+
+// schemaFailure describes why the baseline with the schema build failed:
+// the first package that does not build, else the first failing test, else
+// the first failing package (B33).
+func schemaFailure(evs []gotest.Event) string {
+	var test, pkg string
+	for _, ev := range evs {
+		switch {
+		case ev.Action == "build-fail":
+			p := ev.ImportPath
+			if i := strings.Index(p, " ["); i >= 0 {
+				p = p[:i]
+			}
+			return "build of " + p + " fails"
+		case ev.Action == "fail" && ev.Test != "" && test == "":
+			test = ev.Package + "." + ev.Test
+		case ev.Action == "fail" && ev.Test == "" && pkg == "":
+			pkg = ev.Package
+		}
+	}
+	switch {
+	case test != "":
+		return "first failing test: " + test
+	case pkg != "":
+		return "failing package: " + pkg
+	}
+	return "cause unknown, see the baseline-schemata log with -log-out"
 }
 
 // failedSchemaPackages returns the schema packages to drop after a failed

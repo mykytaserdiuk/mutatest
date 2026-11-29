@@ -49,6 +49,7 @@ const (
 	ReasonPosition  = "no switchable expression or statement"
 	ReasonTypeCheck = "guard does not type-check"
 	ReasonPackage   = "package cannot be type-checked"
+	ReasonOrder     = "guard would change the evaluation order"
 )
 
 // Plan is the schema of one package.
@@ -293,7 +294,10 @@ loop:
 				continue
 			}
 			if typ, ok := a.exprSwitchable(f, n, parent); ok {
-				return a.newGuard(m.File, n, true, typ), ""
+				if a.keepsOrder(n, path[i+1:]) {
+					return a.newGuard(m.File, n, true, typ), ""
+				}
+				reason = ReasonOrder // try an enclosing node (B30)
 			}
 		default: // declarations, specs, fields: no statement around
 			break loop
@@ -414,6 +418,68 @@ func (a *analyzer) exprSwitchable(f *ast.File, e ast.Expr, parent ast.Node) (str
 		return "", false
 	}
 	return w.b.String(), true
+}
+
+// keepsOrder reports whether the expression guard around e evaluates the
+// original code in the same order as before (B30). The guard turns e into a
+// function call, and gc evaluates the calls of an expression before its
+// ordinary operands: in `counter*2 + bump()` the original reads counter
+// after bump() ran, the guarded `func() int {…}() + bump()` before. So a
+// guard that reads a variable is only allowed if the rest of the
+// expression, up to the enclosing statement or declaration, contains no
+// call and no receive that could change it. outer holds the ancestors of e,
+// innermost first. The check is conservative: any variable and any call
+// that is not a conversion counts.
+func (a *analyzer) keepsOrder(e ast.Expr, outer []ast.Node) bool {
+	if !a.readsVar(e) {
+		return true
+	}
+	var root ast.Node
+	for _, n := range outer {
+		if _, isExpr := n.(ast.Expr); !isExpr {
+			root = n
+			break
+		}
+	}
+	if root == nil {
+		return false
+	}
+	effect := false
+	ast.Inspect(root, func(n ast.Node) bool {
+		if effect || n == nil || n == e {
+			return false
+		}
+		switch n := n.(type) {
+		case *ast.FuncLit: // its body does not run here
+			return false
+		case ast.Stmt:
+			return n == root // other statements (if init, bodies) run apart
+		case *ast.CallExpr:
+			if tv, ok := a.info.Types[n.Fun]; !ok || !tv.IsType() {
+				effect = true
+			}
+		case *ast.UnaryExpr:
+			if n.Op == token.ARROW {
+				effect = true
+			}
+		}
+		return !effect
+	})
+	return !effect
+}
+
+// readsVar reports whether e reads a variable (or struct field) anywhere.
+func (a *analyzer) readsVar(e ast.Expr) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok {
+			if _, isVar := a.info.Uses[id].(*types.Var); isVar {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
 }
 
 func (a *analyzer) callsRecover(e ast.Expr) bool {

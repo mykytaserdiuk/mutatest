@@ -28,6 +28,16 @@ const (
 // Main runs the command with the given arguments (without the program
 // name) and returns the process exit code.
 func Main(args []string, stdout, stderr io.Writer) int {
+	// A reader that goes away (`mutatest … | head`) must not kill the
+	// process with SIGPIPE before the workspace is removed (B24): with
+	// SIGPIPE ignored a write returns EPIPE, which cancels the run, and the
+	// deferred cleanup runs as after SIGINT.
+	signal.Ignore(syscall.SIGPIPE)
+	base, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stdout = pipeWriter{stdout, cancel}
+	stderr = pipeWriter{stderr, cancel}
+
 	opts, err := parseFlags(args, stderr)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -39,7 +49,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(base, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	if opts.dryRun {
@@ -71,6 +81,20 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	return exitOK
+}
+
+// pipeWriter cancels the run when its reader is gone (EPIPE).
+type pipeWriter struct {
+	w      io.Writer
+	cancel context.CancelFunc
+}
+
+func (p pipeWriter) Write(b []byte) (int, error) {
+	n, err := p.w.Write(b)
+	if errors.Is(err, syscall.EPIPE) {
+		p.cancel()
+	}
+	return n, err
 }
 
 // writeReports prints the text report (unless JSON goes to stdout) and
