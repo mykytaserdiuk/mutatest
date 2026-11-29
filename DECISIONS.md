@@ -265,7 +265,7 @@ this file is authoritative. What is done and what is open is tracked only in
   2026-11-29):** measured on a real project, the per-mutant rebuild of a
   large package costs ~5× the test time (~12 s per mutant vs 2.3 s test),
   so compiling all mutants once and switching them at run time
-  (TODO.md v0.4 #1) has the highest value. Batching several mutants into
+  (TODO.md v0.4 #12) has the highest value. Batching several mutants into
   one run was rejected (breaks "one mutant = one change": kills cannot be
   attributed, mutants mask each other); sampling is not scheduled. All
   items planned or in progress as v0.4 moved to v0.5 with the same number

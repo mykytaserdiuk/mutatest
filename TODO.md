@@ -788,7 +788,9 @@ B-numbers are never reused, so references elsewhere stay valid.
 Owner decision 2026-11-29: mutant schemata become v0.4; everything that
 was planned or in progress as v0.4 moved to v0.5 with the same item
 number (former `v0.4-N` = `v0.5-N`). Git history, loop branches and pull
-requests created before that day still say `v0.4-N`.
+requests created before that day still say `v0.4-N`. The schemata item is
+numbered 12 (not 1): the old items used `v0.4-1` … `v0.4-11`, and their
+loop branches (e.g. `loop-v0.4-1-round-1`) already exist on `origin`.
 
 Ordered by expected value. Each item: what changes, why it is better,
 notes for the implementer. Item IDs are `vX.Y-<number>` and are never
@@ -800,7 +802,7 @@ reviewer decides: accepted → the item is deleted here and listed under
 not accepted → `— NOT ACCEPTED` with a Verification bullet and another
 round.
 
-### 1. Mutant schemata: compile once, select the mutant at run time (owner request 2026-11-29)
+### 12. Mutant schemata: compile once, select the mutant at run time (owner request 2026-11-29)
 - **Change:** instead of one overlay and one `go test` build per mutant,
   write **one schema overlay per package** that contains every mutant of
   that package, each guarded by a run-time switch, e.g.
