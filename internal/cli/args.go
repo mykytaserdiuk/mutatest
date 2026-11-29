@@ -51,6 +51,7 @@ func resolveTargets(base string, args []string, run string) (target, error) {
 			patterns = append(patterns, arg)
 		case fi.IsDir():
 			dirs = append(dirs, path)
+			tree[path] = recursive
 		case strings.HasSuffix(path, "_test.go"):
 			names, err := testNames(path)
 			if err != nil {

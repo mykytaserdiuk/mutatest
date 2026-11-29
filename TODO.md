@@ -723,6 +723,39 @@ round.
 - Equivalent mutants: consider heuristics that skip obvious ones
   (e.g. `a > b` vs `a >= b` when both branches return the same value).
 
+### 10. `-tests <dirs|files>` replaces `-files` (owner request 2026-11-29)
+- **Owner's idea:** pick the *tests* (e.g. a folder with all tests), look
+  at what exactly these tests call, mutate that code and run these tests
+  against every mutant. Not implemented yet; implement it as a roadmap
+  item (`/feature-loop v0.4-10`), not as a quick fix.
+- **Already there:** the baseline coverage already records which code of
+  the whole module the selected tests execute (`CoverPkg:
+  res.ModulePath + "/..."` in `internal/pipeline/pipeline.go`), and only
+  executed code gets mutants; a `*_test.go` positional argument already
+  selects its package and its Test functions. Missing: a flag that takes a
+  test folder; mutants in *other* packages than the selected test packages
+  (`mutant.Generate` only walks the selected packages, so tests in a
+  separate folder would mutate nothing of the code they call); the early
+  path checks; removing `-files`.
+- **Change:** the user chooses *tests*, not code: `-tests dir,x_test.go`.
+  A directory selects every test package under it (recursive, like
+  `dir/...`; e.g. a folder that holds all tests); a `*_test.go` file
+  selects its package and only its Test functions. mutatest then mutates
+  exactly the main-module code these tests execute (baseline coverage with
+  `-coverpkg=<module>/...`, any package) and runs the selected tests
+  against each mutant (per mutant only the affected ones). `-files` (glob
+  filter on mutated files) is removed: it answered "which code?", the
+  owner's model is "which tests?".
+- **Better:** one obvious way to say "test my code with these tests"; a
+  test folder no longer needs a package pattern; wrong paths (missing,
+  no `*_test.go` below a directory, outside a module) fail before the
+  baseline instead of after it.
+- **Notes:** without `-tests` the positional arguments keep working as
+  before. `-tests` and positional arguments are exclusive; `*_test.go`
+  files and directories cannot be mixed in one `-tests` (the `-run` filter
+  built from a file's Test functions would also filter the directory's
+  tests).
+
 ---
 
 ## Done
