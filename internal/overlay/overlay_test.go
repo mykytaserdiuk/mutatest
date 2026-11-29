@@ -91,3 +91,64 @@ func TestCloseAndKeep(t *testing.T) {
 		t.Errorf("kept workspace was removed: %v", err)
 	}
 }
+
+func TestPrepareFiles(t *testing.T) {
+	ws, err := NewWorkspace(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	dir := t.TempDir()
+	files := map[string][]byte{
+		filepath.Join(dir, "a", "x.go"):      []byte("package a\n"),
+		filepath.Join(dir, "b", "x.go"):      []byte("package b\n"), // same base name
+		filepath.Join(dir, "a", "zz_new.go"): []byte("package a // new\n"),
+	}
+	path, err := ws.PrepareFiles("schema", files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ov overlayFile
+	if err := json.Unmarshal(data, &ov); err != nil {
+		t.Fatal(err)
+	}
+	if len(ov.Replace) != len(files) {
+		t.Fatalf("overlay = %s, want %d entries", data, len(files))
+	}
+	for orig, want := range files {
+		repl := ov.Replace[orig]
+		if !filepath.IsAbs(repl) {
+			t.Errorf("replacement %q of %s is not absolute", repl, orig)
+		}
+		if got, _ := os.ReadFile(repl); string(got) != string(want) {
+			t.Errorf("%s: content %q, want %q", orig, got, want)
+		}
+	}
+	// Preparing again replaces the old files.
+	if _, err := ws.PrepareFiles("schema", map[string][]byte{filepath.Join(dir, "a", "x.go"): []byte("package a\n")}); err != nil {
+		t.Fatal(err)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(ws.Dir(), "schema")); len(entries) != 2 { // 0/ and overlay.json
+		t.Errorf("schema dir has %d entries after the second prepare, want 2", len(entries))
+	}
+
+	for _, bad := range []struct {
+		name  string
+		files map[string][]byte
+	}{
+		{"relative path", map[string][]byte{"x.go": nil}},
+		{"..", map[string][]byte{filepath.Join(dir, "x.go"): nil}},
+	} {
+		name := "ok"
+		if bad.name == ".." {
+			name = ".."
+		}
+		if _, err := ws.PrepareFiles(name, bad.files); err == nil {
+			t.Errorf("%s: no error", bad.name)
+		}
+	}
+}

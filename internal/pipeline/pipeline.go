@@ -24,6 +24,7 @@ import (
 	"mutatest/internal/overlay"
 	"mutatest/internal/report"
 	"mutatest/internal/runner"
+	"mutatest/internal/schema"
 	"mutatest/internal/testlog"
 )
 
@@ -58,6 +59,10 @@ type Config struct {
 	// SkipCalls is the regexp of calls remove-call leaves alone (see
 	// mutator.RemoveCall.Skip). nil: mutator.DefaultSkipCalls; "": none.
 	SkipCalls *string
+	// Schemata compiles one schema per package with all its switchable
+	// mutants and activates one mutant per run through an environment
+	// variable instead of building every mutant (see package schema).
+	Schemata bool
 
 	Logf func(format string, args ...any) // progress messages; may be nil
 	// OnResult is called after each mutant, in completion order, never
@@ -102,6 +107,11 @@ func Run(ctx context.Context, cfg Config) ([]report.Entry, error) {
 		}
 	}
 	rc := runner.Config{Dir: s.dir, Tags: cfg.Tags, Run: cfg.Run, Skip: cfg.Skip}
+	if cfg.Schemata {
+		if err := s.prepareSchemata(ctx, rc); err != nil {
+			return nil, err
+		}
+	}
 	cfg.logf("testing %d mutants with %d workers (%s)…", len(s.mutants), workers, s.timeouts)
 	var pkgSets [][]string
 	for _, m := range s.mutants {
@@ -213,6 +223,7 @@ type session struct {
 	mutants  []mutant.Mutant
 	sources  map[string][]byte // original file contents; read-only after open
 	perTest  *coverage.PerTest // per-test coverage; nil: every mutant runs all tests of its packages
+	schema   *schemata         // nil: every mutant runs with its own overlay
 }
 
 func open(ctx context.Context, cfg Config) (_ *session, err error) {
@@ -524,15 +535,22 @@ func (s *session) test(ctx context.Context, rc runner.Config, m mutant.Mutant) (
 		return e, nil
 	}
 
-	mutated, err := m.Apply(s.sources[m.File])
-	if err != nil {
-		return e, err
+	var overlayPath string
+	timeouts, mode := s.timeouts, "overlay (one build per mutant)"
+	if s.schema != nil && s.schema.switched[m.ID] {
+		overlayPath, timeouts = s.schema.overlay, s.schema.timeouts
+		rc.Env = []string{schema.EnvVar + "=" + m.ID}
+		mode = "schema (" + schema.EnvVar + "=" + m.ID + ")"
+	} else {
+		mutated, err := m.Apply(s.sources[m.File])
+		if err != nil {
+			return e, err
+		}
+		if overlayPath, err = s.ws.Prepare(m.ID, m.File, mutated); err != nil {
+			return e, err
+		}
+		defer func() { _ = s.ws.Remove(m.ID) }()
 	}
-	overlayPath, err := s.ws.Prepare(m.ID, m.File, mutated)
-	if err != nil {
-		return e, err
-	}
-	defer func() { _ = s.ws.Remove(m.ID) }()
 
 	var tests []string // nil: all tests of pkgs
 	key := m.Pkg + "/" + filepath.Base(m.File)
@@ -540,7 +558,7 @@ func (s *session) test(ctx context.Context, rc runner.Config, m mutant.Mutant) (
 		pkgs, tests, rc.Skip = sel.Packages, sel.Tests, sel.Skip
 	}
 
-	lim := s.timeouts.limit(pkgs, tests)
+	lim := timeouts.limit(pkgs, tests)
 	out, err := runner.Run(ctx, rc, overlayPath, pkgs, lim)
 	if err != nil {
 		return e, err
@@ -553,7 +571,7 @@ func (s *session) test(ctx context.Context, rc runner.Config, m mutant.Mutant) (
 
 	if s.logDir != "" {
 		e.LogDir = filepath.Join(s.logDir, mutantLogName(m))
-		if err := writeMutantLogs(e, pkgs, tests, lim, out); err != nil {
+		if err := writeMutantLogs(e, pkgs, tests, lim, out, mode); err != nil {
 			return e, err
 		}
 	}
@@ -569,7 +587,7 @@ func mutantLogName(m mutant.Mutant) string {
 
 // writeMutantLogs writes the test logs of one mutant run plus a short
 // description of the mutant (_mutant.txt).
-func writeMutantLogs(e report.Entry, pkgs, tests []string, lim runner.Limit, out runner.Outcome) error {
+func writeMutantLogs(e report.Entry, pkgs, tests []string, lim runner.Limit, out runner.Outcome, mode string) error {
 	if err := testlog.Write(e.LogDir, out.Events); err != nil {
 		return err
 	}
@@ -583,8 +601,9 @@ duration: %s
 packages: %s
 tests:    %s
 timeout:  test %s, kill %s
+build:    %s
 `, m.ID, m.RelFile, m.Line, m.Col, m.Mutator, m.Before, m.After, e.Status,
-		e.Duration.Round(time.Millisecond), strings.Join(pkgs, " "), testList(tests), lim.Test, lim.Kill)
+		e.Duration.Round(time.Millisecond), strings.Join(pkgs, " "), testList(tests), lim.Test, lim.Kill, mode)
 	if err := os.WriteFile(filepath.Join(e.LogDir, "_mutant.txt"), []byte(info), 0o644); err != nil {
 		return fmt.Errorf("pipeline: %w", err)
 	}

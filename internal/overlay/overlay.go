@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -55,6 +57,49 @@ func (w *Workspace) Prepare(id, original string, content []byte) (string, error)
 		return "", fmt.Errorf("overlay: %w", err)
 	}
 	data, err := json.Marshal(overlayFile{Replace: map[string]string{original: replacement}})
+	if err != nil {
+		return "", fmt.Errorf("overlay: %w", err)
+	}
+	path := filepath.Join(dir, "overlay.json")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		return "", fmt.Errorf("overlay: %w", err)
+	}
+	return path, nil
+}
+
+// PrepareFiles writes several replacements (absolute original path ->
+// content) into the subdirectory name and returns the path of the overlay
+// JSON file describing all of them. An original path that does not exist
+// on disk adds a file to its directory.
+func (w *Workspace) PrepareFiles(name string, files map[string][]byte) (string, error) {
+	dir, err := w.mutantDir(name)
+	if err != nil {
+		return "", err
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return "", fmt.Errorf("overlay: %w", err)
+	}
+	originals := make([]string, 0, len(files))
+	for original := range files {
+		if !filepath.IsAbs(original) {
+			return "", fmt.Errorf("overlay: path %q is not absolute", original)
+		}
+		originals = append(originals, original)
+	}
+	sort.Strings(originals)
+	replace := make(map[string]string, len(files))
+	for i, original := range originals {
+		sub := filepath.Join(dir, strconv.Itoa(i))
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			return "", fmt.Errorf("overlay: %w", err)
+		}
+		replacement := filepath.Join(sub, filepath.Base(original))
+		if err := os.WriteFile(replacement, files[original], 0o644); err != nil {
+			return "", fmt.Errorf("overlay: %w", err)
+		}
+		replace[original] = replacement
+	}
+	data, err := json.Marshal(overlayFile{Replace: replace})
 	if err != nil {
 		return "", fmt.Errorf("overlay: %w", err)
 	}

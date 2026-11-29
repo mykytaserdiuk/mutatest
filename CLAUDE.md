@@ -77,11 +77,14 @@ Milestones and progress go into TODO.md, not into this file.
 ## Non-negotiable rules (invariants)
 
 1. **Never modify original files.** Mutations go exclusively into temp files
-   and are injected via `-overlay`. There must be a test that verifies this
+   and are injected via `-overlay` (also the schema files of `-schemata`). There must be a test that verifies this
    (hash before/after the run).
-2. **One mutant = exactly one change.**
+2. **One mutant = exactly one change.** With `-schemata` a build holds many
+   guarded mutants, but exactly one is active per run (`MUTATEST_MUTANT`).
 3. **Byte-level patches** using token offsets (`token.FileSet`); never re-print
-   the whole AST with `go/printer` (line numbers must stay stable).
+   the whole AST with `go/printer` (line numbers must stay stable). Schema
+   guards are byte-level insertions too; every copied node text starts with
+   a `/*line file:line:col*/` directive so positions stay the original ones.
 4. **Overlay paths are always absolute.**
 5. **The baseline must be green** before any mutants run.
 6. **Every `go test` run uses `-count=1`** and a timeout; on timeout, kill the
@@ -111,7 +114,7 @@ Milestones and progress go into TODO.md, not into this file.
   stack) and must only propose mutations that compile. Register new ones in
   `mutator.All()`, add table-driven cases to `mutator_test.go` (including
   cases that must produce no mutation), and update the README tables.
-- Layout per IDEA.md §7: `cmd/mutatest`, `internal/{cli,pipeline,discover,coverage,mutator,mutant,overlay,runner,report,gotest,testlog}`.
+- Layout per IDEA.md §7: `cmd/mutatest`, `internal/{cli,pipeline,discover,coverage,mutator,mutant,schema,overlay,runner,report,gotest,testlog}`.
   All `go test` runs use `-json`; parse their output only via `internal/gotest`.
 - Prefer the standard library. Allowed: `golang.org/x/tools`
   (e.g. `cover`, `go/packages`, `go/ast/astutil`). Any other dependency needs

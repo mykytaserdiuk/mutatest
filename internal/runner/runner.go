@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -53,6 +54,9 @@ type Config struct {
 	Tags string
 	Run  string
 	Skip string
+	// Env holds extra environment variables (KEY=value) for go test and
+	// the test binaries, e.g. the active mutant of a schema build.
+	Env []string
 }
 
 // Limit bounds one mutant run.
@@ -93,6 +97,9 @@ func Run(ctx context.Context, cfg Config, overlayPath string, pkgs []string, lim
 
 	cmd := exec.CommandContext(runCtx, "go", args...)
 	cmd.Dir = cfg.Dir
+	if len(cfg.Env) > 0 {
+		cmd.Env = append(os.Environ(), cfg.Env...)
+	}
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
