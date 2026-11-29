@@ -783,35 +783,6 @@ B-numbers are never reused, so references elsewhere stay valid.
   per worker and compare with `duration_ms`; only then decide whether this
   is a mutatest bug.
 
-### B29. Fully generated packages are type-checked although they never get mutants
-- **Found by:** owner's manual run on a real project, 2026-11-29.
-- **Problem:** a package whose Go files are all generated
-  (`// Code generated … DO NOT EDIT.`) never gets a mutant, but it is still
-  parsed and type-checked when the selected tests execute any of its code
-  — typically `func init()` of go-swagger models, which runs at start of
-  every test binary that links the package. Type errors (e.g. from a
-  toolchain mismatch) then produce type-checking warnings for packages
-  that are irrelevant to the run.
-- **Evidence:** `bin/mutatest ../../github/gobrain/energymanagement_1_test.go`
-  (module `go 1.27.4`, mutatest built with 1.26.5) prints warnings like
-  `warning: type-checking everhome.de/brain/api/amazonseller/amazon_feeds_v20210630_models: …/feed.go:10:2: could not import encoding/json …`
-  for ~10 `api/amazonseller/...` packages; their files (e.g. `feed.go`)
-  carry the generated header and have `init()` functions. The user read
-  this as "mutatest touches files unrelated to my test file".
-- **Cause:** `internal/mutant/mutant.go`, `generatePackage`: the early exit
-  (`:193`) checks only `opts.skipFile` (executed / `-uncovered`); the
-  generated check `ast.IsGenerated(f)` comes after type-checking (`:263`).
-- **Consequence:** noise and wasted time (parse + type-check) on generated
-  packages; warnings make users believe unrelated code is mutated.
-  Related to B15 (warnings for files that get no mutants) and B16 (code
-  executed only by `init()`).
-- **Fix idea:** before type-checking, check whether at least one file is
-  executed **and** not generated (cheap: parse only the header comments,
-  `parser.PackageClauseOnly|parser.ParseComments`, then
-  `ast.IsGenerated`); skip the package otherwise. Test: package with only
-  generated files and an executed `init()` → no type-checking, no warning,
-  no mutants; mixed package (one handwritten executed file) unchanged.
-
 ## v0.4 — planned
 
 Ordered by expected value. Each item: what changes, why it is better,
@@ -1115,6 +1086,36 @@ Decisions made in v0.3 (details in DECISIONS.md):
 
 Fixed after v0.3:
 
+- **Fully generated packages were type-checked (B29).** A
+  package of only `// Code generated … DO NOT EDIT.` files whose code runs
+  (e.g. `init()`) is no longer parsed or type-checked: no more type
+  warnings for packages that never get mutants.
+  **Verified (2026-11-29, separate agent):** symptom reproduced on HEAD
+  (owner repro `gobrain/energymanagement_1_test.go`, `-dry-run`: 13
+  `type-checking` warnings, 10 in `api/amazonseller/*`, 1386 mutants; all
+  10 packages checked to be fully generated, 158 files with header) and
+  gone on the new state (3 warnings left, all in handwritten mutated
+  packages `brain`, `errs`, `obiscalc`, caused by the go1.26.5/go1.27.4
+  toolchain difference; 1386 mutants, list identical to HEAD per `cmp`).
+  Breadth `-dry-run -v ./internal/...`: 1492 → 1497, the +5 only in
+  `internal/mutant/mutant.go` (new `generatedFiles`), all other files
+  identical, no warnings. New test `TestGenerateSkipsGeneratedPackages`:
+  4 of 6 cases fail on HEAD. Edge cases (copy outside the repo): build tag
+  before header and CRLF header count as generated; marker mid-line is
+  handwritten; generated executed + handwritten unexecuted file → package
+  skipped without warning; `-uncovered` in a mixed package mutates only
+  handwritten files. `loop.sh gate` PASS, repo checksum unchanged.
+  Known limits (not bugs of the B29 symptom): (a) in mixed packages a type
+  error located in a generated file is now silent, although it may leave
+  handwritten files with partial type info (measured: generated file
+  imports a missing package, handwritten file uses its alias → `a + b`
+  still mutated, no warning; HEAD warned) — deliberate trade-off; (b)
+  `//mutatest:ignore-file` and `-files` are not part of the early exit (a
+  package of only ignored files is still type-checked), B15-adjacent; (c)
+  `/* … */` generated markers are not recognised (`ast.IsGenerated` knows
+  only `//`; same as HEAD); (d) an unreadable file is untested (code
+  reading only: `os.ReadFile` reports it as before); cost of opening every
+  file twice not measured.
 - **Mutants no test ran against were `SURVIVED` (B5).** A
   passing run in which no test ran (`-run`/`-skip` select nothing, every
   test calls `t.Skip`) or in which the mutated code only ran in packages
