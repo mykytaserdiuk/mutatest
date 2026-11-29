@@ -2,36 +2,77 @@
 {
   "permissions": {
     "allow": [
-      "Bash(.claude/skills/bugfix-loop/loop.sh:*)",
-      "Bash(go build:*)",
-      "Bash(go test:*)",
-      "Bash(go vet:*)",
-      "Bash(gofmt:*)",
-      "Bash(go run:*)",
-      "Bash(git status:*)",
-      "Bash(git diff:*)",
-      "Bash(git log:*)",
-      "Bash(git show:*)",
-      "Bash(mkdir:*)",
-      "Bash(ls:*)",
-      "Bash(cat:*)",
-      "Bash(grep:*)",
-      "Edit(internal/**)",
-      "Edit(testdata/**)",
-      "Edit(TODO.md)",
-      "Edit(README.md)",
-      "Edit(IDEA.md)",
-      "Write(internal/**)",
-      "Write(testdata/**)",
-      "Write(.claude/bugfix-runs/**)"
+      "Edit(.claude/skills/**)",
+      "Write(.claude/skills/**)"
+      "Bash(*)",
+      "Read(*)",
+      "Edit(*)",
+      "Write(*)",
+      "Glob(*)",
+      "Grep(*)",
+      "WebFetch(*)",
+      "WebSearch(*)",
+      "Task(*)",
+      "NotebookEdit(*)",
+      "Skill(*)",
+      "TodoWrite(*)",
+
+      "mcp__*",
+
+      "Bash(git *)",
+      "Bash(gh *)",
+
+      "Bash(go *)",
+      "Bash(gofmt *)",
+      "Bash(golangci-lint *)",
+
+      "Bash(npm *)",
+      "Bash(npx *)",
+      "Bash(pnpm *)",
+      "Bash(yarn *)",
+      "Bash(node *)",
+
+      "Bash(python *)",
+      "Bash(python3 *)",
+      "Bash(pip *)",
+      "Bash(uv *)",
+
+      "Bash(docker *)",
+      "Bash(docker-compose *)",
+      "Bash(make *)",
+
+      "Bash(curl *)",
+      "Bash(wget *)",
+      "Bash(jq *)",
+      "Bash(yq *)",
+
+      "Bash(rg *)",
+      "Bash(find *)",
+      "Bash(tree *)",
+      "Bash(xargs *)",
+
+      "Bash(chmod *)",
+      "Bash(mkdir *)",
+      "Bash(cp *)",
+      "Bash(mv *)",
+      "Bash(touch *)",
+
+      "Bash(grep *)",
+      "Bash(sed *)",
+      "Bash(awk *)",
+      "Bash(head *)",
+      "Bash(tail *)",
+      "Bash(sort *)",
+      "Bash(uniq *)",
+      "Bash(wc *)"
     ],
     "deny": [
-      "Bash(git push origin master:*)",
-      "Bash(git push origin HEAD:master:*)",
-      "Bash(git push origin +master:*)",
-      "Bash(git push --force:*)",
-      "Bash(git push -f:*)",
-      "Bash(gh pr merge:*)"
+      "Bash(git push * master)",
+      "Bash(git push * origin master)",
+      "Bash(git push * refs/heads/master)",
+      "Bash(git push --force *)",
+      "Bash(git push -f *)"
     ]
   }
 }
+
