@@ -1,12 +1,12 @@
 ---
 name: feature-loop
-description: Implement one planned roadmap item from TODO.md (e.g. v0.4-2) with a three-agent round (implementer → independent read-only reviewer → recorder). The recorder deletes the item and records it under Done when it is fully accepted, or files every finding/doubt as a new bug entry in "Bugs & Problems". Use when asked to implement the next roadmap/TODO item automatically or to "run the feature loop".
+description: Implement one planned roadmap item from TODO.md (e.g. v0.5-2) with a three-agent round (implementer → independent read-only reviewer → recorder). The recorder deletes the item and records it under Done when it is fully accepted, or files every finding/doubt as a new bug entry in "Bugs & Problems". Use when asked to implement the next roadmap/TODO item automatically or to "run the feature loop".
 ---
 
 # Feature loop: implementer → reviewer → recorder
 
-One **round** takes one planned item of TODO.md (ID `v0.4-2` = section
-`## v0.4 — planned`, item `### 2.`) through three dedicated subagents
+One **round** takes one planned item of TODO.md (ID `v0.5-2` = section
+`## v0.5 — planned`, item `### 2.`) through three dedicated subagents
 (`.claude/agents/feature-*.md`). The orchestrator — the session running this
 skill — picks the item, briefs, hands results on, guards the process and
 reports; it never implements or reviews itself.
@@ -49,10 +49,10 @@ Same rules as the bug-fix loop; only `loop.sh` does git, the agents never.
 
 | Step | Command |
 |---|---|
-| start round 1 | `loop.sh branch v0.4-2 1` — clean tree; `loop-v0.4-2-round-1` from `master` |
-| start round N | `loop.sh branch v0.4-2 N` — from `loop-v0.4-2-round-(N-1)` |
-| end of each round | `loop.sh commit v0.4-2 N "<verdict>"` — only on its branch; new files only under `internal/`, `cmd/`, `testdata/` (no `*.cover`, `*.out`, logs) |
-| item finished | `<status report> | loop.sh finish v0.4-2 N "loop v0.4-2: <verdict> after N round(s)"` — pushes only `loop-v0.4-2-round-*`, never `--force`, never `master`; opens ONE PR (or prints the compare URL when `gh` is missing) |
+| start round 1 | `loop.sh branch v0.5-2 1` — clean tree; `loop-v0.5-2-round-1` from `master` |
+| start round N | `loop.sh branch v0.5-2 N` — from `loop-v0.5-2-round-(N-1)` |
+| end of each round | `loop.sh commit v0.5-2 N "<verdict>"` — only on its branch; new files only under `internal/`, `cmd/`, `testdata/` (no `*.cover`, `*.out`, logs) |
+| item finished | `<status report> | loop.sh finish v0.5-2 N "loop v0.5-2: <verdict> after N round(s)"` — pushes only `loop-v0.5-2-round-*`, never `--force`, never `master`; opens ONE PR (or prints the compare URL when `gh` is missing) |
 | merge | **never by the loop** — the owner |
 
 ## Running next to the bug-fix loop

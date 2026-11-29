@@ -73,7 +73,7 @@ Automated rounds: skill `/bugfix-loop` (`.claude/skills/bugfix-loop/`),
 agents `bugfix-fixer`, `bugfix-verifier`, `bugfix-decider`
 (`.claude/agents/`). The feature loop (`/feature-loop`) also adds entries
 here: every finding or doubt from reviewing a roadmap item becomes a new
-open entry ("Found by: review of v0.4-N").
+open entry ("Found by: review of v0.5-N").
 
 B-numbers are never reused, so references elsewhere stay valid.
 
@@ -170,7 +170,7 @@ B-numbers are never reused, so references elsewhere stay valid.
   exist; the test suite of mutatest documents a false claim.
 - **Fix idea:** mark the equivalent mutants in `testdata/` with
   `//mutatest:ignore` and fix the comment; consider heuristics for obvious
-  cases (see v0.4 item 9) and fewer mutants on pure tuning constants
+  cases (see v0.5 item 9) and fewer mutants on pure tuning constants
   (buffer sizes, capacities).
 - **Note (2026-11-28):** an uncommitted partial fix (`//mutatest:ignore`
   on `Max`, `TestRun` expecting `SKIPPED`) was **reverted** on the owner's
@@ -220,7 +220,7 @@ B-numbers are never reused, so references elsewhere stay valid.
   denominator in text and JSON report — executed vs. total statements of
   the mutated packages from the coverage profile (or the number of
   mutation points in unexecuted code, counted but never generated/run) —
-  plus a breakdown per mutator (relates to v0.4 item 5). Document the
+  plus a breakdown per mutator (relates to v0.5 item 5). Document the
   package-level-initializer gap in the README limitations.
 - **Check (2026-11-28, separate agent):** still present; `-json - testdata/calc` reports `not_covered: 0` although `Unused` (calc.go:48) never runs. calc has no `IsZero` (stale comment in `pipeline_test.go:254`). Initializer gap confirmed: `var W = twice(5) + 1` gets no mutants by default and is shown `(not covered)` with `-uncovered` although it always runs.
 
@@ -229,7 +229,7 @@ B-numbers are never reused, so references elsewhere stay valid.
   mutant or how many tests ran; the JSON has no metadata.
 - **Consequence:** a `KILLED` cannot be verified without `-log-out`;
   reports from different runs (Go version, `-run`, flags, commit) cannot be
-  compared reliably (blocks v0.4 item 4, `-compare`).
+  compared reliably (blocks v0.5 item 4, `-compare`).
 - **Fix idea:** record the first failing test and the number of tests run
   per mutant; add `meta` to the JSON: Go version, mutatest version, flags,
   `-run`/`-skip`, git commit (read-only), start time.
@@ -326,13 +326,13 @@ B-numbers are never reused, so references elsewhere stay valid.
   cross-references). Remaining contradictions in IDEA.md:
   1. §4 table lists `unary`, `bitwise`, `const-string`, `branch` as if
      implemented; `mutator.All()` (`internal/mutator/mutator.go:77-81`)
-     has 12 mutators, these are planned (TODO v0.4 #8).
+     has 12 mutators, these are planned (TODO v0.5 #8).
   2. §1 score `killed / (killed + survived)` ignores TIMEOUT; code:
      `(killed+timeout)/(killed+timeout+survived)` (`report.go:49-58`).
   3. §7 says coverage uses `golang.org/x/tools/cover`; `go.mod` has no
      dependencies, `internal/coverage/coverage.go` parses the profile.
   4. §6 "Planned (see TODO.md)" names `-files`, `-exclude-mutators`;
-     TODO.md v0.4 only has `-diff`.
+     TODO.md v0.5 only has `-diff`.
   5. §5 SKIPPED lacks "no test package links this code"
      (`pipeline.go` `test()`, `runner.go:26`).
   6. §4 rule "check with go/types that the mutation type-checks" is not
@@ -352,12 +352,12 @@ B-numbers are never reused, so references elsewhere stay valid.
       (`$TMPDIR/mutatest-XXXX/<id>/<base>`, `overlay.go:22,53`) differ.
   13. §6 sample output: summary line differs from `report.go:80`; KILLED
       lines only appear with `-v`.
-  14. §9 config `.mutatest.yaml` vs TODO v0.4 #7 `.mutatest.json`.
+  14. §9 config `.mutatest.yaml` vs TODO v0.5 #7 `.mutatest.json`.
   README: the "Planned" mutators point to the roadmap in IDEA.md, which
-  does not list them (they are in TODO.md v0.4 #8).
+  does not list them (they are in TODO.md v0.5 #8).
 - **Done (second fix):** all 14 points and the README pointer:
   (1) §4 table lists exactly the 12 mutators of `mutator.All()`, the 4
-  planned ones in a note pointing to TODO v0.4 #8; (2) §1 score formula
+  planned ones in a note pointing to TODO v0.5 #8; (2) §1 score formula
   with timeout; (3) §7 coverage "own parser, no dependency"; (4) §6
   planned: only `-diff` is in TODO, `-files`/`-exclude-mutators` marked as
   unscheduled ideas; (5) §5 SKIPPED includes "no test package links the
@@ -371,7 +371,7 @@ B-numbers are never reused, so references elsewhere stay valid.
   `go list`/`go test` flags and temp path; (13) §6 sample output with the
   real summary line and "without -v only SURVIVED"; (14) §9 config
   `.mutatest.json`, remaining mutators listed. README "Planned" points to
-  TODO.md v0.4 #8 and IDEA §9.
+  TODO.md v0.5 #8 and IDEA §9.
 - **To verify (second fix):** repeat the first verification's method on
   the whole IDEA.md (§1–§11, not only the listed points) against the
   code, `go.mod`, `-h`, README and TODO.md; especially §7 types vs
@@ -387,7 +387,7 @@ B-numbers are never reused, so references elsewhere stay valid.
   mutator wins. `return 5 → return 0` is `const-num` with all mutators, but
   `return-zero` with `-mutators return-zero` — a different mutant ID for
   the same change.
-- **Consequence:** comparing reports by ID (v0.4 item 4 `-compare`, B7)
+- **Consequence:** comparing reports by ID (v0.5 item 4 `-compare`, B7)
   breaks when the mutator selection differs between runs.
 - **Fix idea:** derive the ID from the mutated file content (or file +
   range + replacement, without the mutator), so equal changes get equal
@@ -513,7 +513,7 @@ B-numbers are never reused, so references elsewhere stay valid.
   tested.
 
 ### B17. `TestResolveTargets` fails with a `TMPDIR` containing `//`, so the gate is red — FIXED (unverified)
-- **Found by:** review of v0.4-1, 2026-11-29, separate agent.
+- **Found by:** review of v0.5-1, 2026-11-29, separate agent.
 - **Problem:** `internal/cli` `TestResolveTargets` expects the path built
   from `TMPDIR` verbatim (with `//`), while `resolveTargets` normalises it.
 - **Evidence:** `loop.sh gate` fails in `internal/cli` `TestResolveTargets`
@@ -525,7 +525,7 @@ B-numbers are never reused, so references elsewhere stay valid.
 - **Fix idea:** in the test, compare with `filepath.Clean` / `filepath.EvalSymlinks`
   of the expected path.
 - **Done (found 2026-11-29 while choosing a bug, not fixed in this step):**
-  already changed in commit c024433 (v0.4-10 round 1):
+  already changed in commit c024433 (v0.5-10 round 1):
   `internal/cli/args_test.go` `newModule` uses
   `filepath.Clean(t.TempDir())`. Checked: `TMPDIR=$TMPDIR/b17x` (macOS
   `TMPDIR` ends in `/`, so the path has `//`) and `TMPDIR=/tmp//b17y/`
@@ -537,7 +537,7 @@ B-numbers are never reused, so references elsewhere stay valid.
   a `TMPDIR` behind a symlink (`/tmp` → `/private/tmp`) passes too.
 
 ### B18. An explicit `testdata`, `_x` or `.x` directory passes the early `-tests` check and fails only after discovery
-- **Found by:** review of v0.4-10, 2026-11-29, separate agent.
+- **Found by:** review of v0.5-10, 2026-11-29, separate agent.
 - **Problem:** `hasTestFiles` never skips the start directory
   (`if path == dir { return nil }`), but `go` leaves `./tests/testdata/...`,
   `./onlyunderscore/_x/...` and `./.hid/...` empty.
@@ -555,7 +555,7 @@ B-numbers are never reused, so references elsewhere stay valid.
   `go list` early for paths that find nothing. Add test cases.
 
 ### B19. A symlink to a test directory is wrongly rejected by `-tests`
-- **Found by:** review of v0.4-10, 2026-11-29, separate agent.
+- **Found by:** review of v0.5-10, 2026-11-29, separate agent.
 - **Problem:** `filepath.WalkDir` does not follow a symlinked start path,
   while `os.Stat` reports a directory.
 - **Evidence:** with `ln -s tests linktests`, `mt-new -dry-run -tests
@@ -568,9 +568,9 @@ B-numbers are never reused, so references elsewhere stay valid.
   add a test case.
 
 ### B20. Docs say a positional directory means "mutate this package", but all executed module code is mutated
-- **Found by:** review of v0.4-10, 2026-11-29, separate agent.
+- **Found by:** review of v0.5-10, 2026-11-29, separate agent.
 - **Problem:** README.md (around line 52, "Directories and package patterns
-  say "mutate this package""), the former v0.4-10 item ("positional
+  say "mutate this package""), the former v0.5-10 item ("positional
   directories … stay "mutate this package"", "mutant.Generate only walks
   the selected packages") and DECISIONS.md (6) are wrong.
 - **Evidence:** `mt-4a61518 -dry-run testdata/split/tests/add` and `mt-new`
@@ -584,17 +584,17 @@ B-numbers are never reused, so references elsewhere stay valid.
   package and likewise mutates all executed code of the module.
 
 ### B21. Done entry "`-files` filter" in TODO.md still describes the removed flag
-- **Found by:** review of v0.4-10, 2026-11-29, separate agent.
+- **Found by:** review of v0.5-10, 2026-11-29, separate agent.
 - **Problem:** the entry still says the flag exists.
 - **Evidence:** TODO.md:825 "### `-files` filter …" with "Improved: With
   `-files x.go` only that file is mutated"; the code rejects it with "flag
   provided but not defined: -files". The implementer named this in "To
   verify".
 - **Consequence:** TODO.md, the single status source, contradicts the code.
-- **Fix idea:** mark the entry "removed in v0.4-10" or point to DECISIONS.md.
+- **Fix idea:** mark the entry "removed in v0.5-10" or point to DECISIONS.md.
 
 ### B22. (suspected) `-tests` in a `go.work` workspace mutates only the module of the tests; docs and invariant 9 are imprecise, no test
-- **Found by:** review of v0.4-10, 2026-11-29, separate agent.
+- **Found by:** review of v0.5-10, 2026-11-29, separate agent.
 - **Problem:** in a workspace, code of other workspace modules that the
   tests execute is not mutated; this is neither documented for `-tests` nor
   tested. CLAUDE.md invariant 9 says "only the module containing the working
@@ -609,7 +609,7 @@ B-numbers are never reused, so references elsewhere stay valid.
   and CLAUDE.md invariant 9; add a workspace test case.
 
 ### B23. Test gaps for `-tests`
-- **Found by:** review of v0.4-10, 2026-11-29, separate agent.
+- **Found by:** review of v0.5-10, 2026-11-29, separate agent.
 - **Problem:** not covered automatically: `-C` together with `-tests`,
   symlinked directories, explicit `testdata`/`_`/`.` roots, workspaces, the
   log line "test packages:" for `-tests <file>`, positional directory vs
@@ -625,8 +625,8 @@ B-numbers are never reused, so references elsewhere stay valid.
   / `TestResolveTests`, plus the other gaps listed above.
 
 ### B24. Temp directory is left behind on SIGPIPE
-- **Found by:** review of v0.4-10, 2026-11-29, separate agent (older problem,
-  not part of v0.4-10).
+- **Found by:** review of v0.5-10, 2026-11-29, separate agent (older problem,
+  not part of v0.5-10).
 - **Problem:** with output piped to a closing reader the `mutatest-*` temp
   directory is not removed. Invariant 8 only covers SIGINT/SIGTERM.
 - **Evidence:** `mt-4a61518 -dry-run testdata/calc 2>&1 | head -1` raises
@@ -655,7 +655,7 @@ B-numbers are never reused, so references elsewhere stay valid.
 - **Fix idea:** skip calls to well-known logging APIs (`log.*`, `slog.*`,
   logger methods like `Debug*`/`Info*`/`Warn*`/`Error*`/`Print*`) and make
   it configurable for project loggers (e.g. `-skip-calls regexp`, or the
-  config file v0.4-7). Decide and document the rule in IDEA.md;
+  config file v0.5-7). Decide and document the rule in IDEA.md;
   table-driven cases per skipped and per still-mutated call.
 - **Done (2026-11-29, manual fix outside the loop):**
   `internal/mutator/statements.go`: `RemoveCall` got a field
@@ -683,7 +683,7 @@ B-numbers are never reused, so references elsewhere stay valid.
   IDs may depend on the mutant set); check third-party loggers (zap,
   logrus) are reachable by full name; decide whether "replaces the
   default" is the wanted UX (the owner may prefer an additive flag); the
-  config file (v0.4-7) does not exist yet, so only the flag configures it.
+  config file (v0.5-7) does not exist yet, so only the flag configures it.
 
 ### B26. Mutators produce mutants that are always equivalent — FIXED (unverified)
 - **Found by:** same run as B25, 2026-11-29. Specific cases of B2.
@@ -745,7 +745,7 @@ B-numbers are never reused, so references elsewhere stay valid.
 - **Consequence:** a few deadlock mutants dominate the runtime; users do
   not know they should set `-timeout`.
 - **Fix idea:** base the automatic limit on the time of the tests that
-  actually run for the mutant (per-test data exists since v0.4-1) instead
+  actually run for the mutant (per-test data exists since v0.5-1) instead
   of the whole package; or cap it and print a hint ("slow suite: consider
   -timeout"). Document in README "Timeouts".
 - **Done (2026-11-29, manual fix outside the loop):**
@@ -785,14 +785,95 @@ B-numbers are never reused, so references elsewhere stay valid.
 
 ## v0.4 — planned
 
+Owner decision 2026-11-29: mutant schemata become v0.4; everything that
+was planned or in progress as v0.4 moved to v0.5 with the same item
+number (former `v0.4-N` = `v0.5-N`). Git history, loop branches and pull
+requests created before that day still say `v0.4-N`.
+
 Ordered by expected value. Each item: what changes, why it is better,
-notes for the implementer. Item IDs are `v0.4-<number>` and are never
-renumbered. Automated implementation: skill `/feature-loop` — an item gets
+notes for the implementer. Item IDs are `vX.Y-<number>` and are never
+renumbered (the move above was a one-time owner decision). Automated
+implementation: skill `/feature-loop` — an item gets
 `— IMPLEMENTED (unverified)` from the implementer, then a separate
 reviewer decides: accepted → the item is deleted here and listed under
 "Done"; accepted with findings → the same, plus one bug entry per finding;
 not accepted → `— NOT ACCEPTED` with a Verification bullet and another
 round.
+
+### 1. Mutant schemata: compile once, select the mutant at run time (owner request 2026-11-29)
+- **Change:** instead of one overlay and one `go test` build per mutant,
+  write **one schema overlay per package** that contains every mutant of
+  that package, each guarded by a run-time switch, e.g.
+  `if mutatestOn(17) { a <= b } else { a < b }` (expression form via a
+  helper, statement form via `if`/`else`). Build every affected test
+  binary **once** (`go test -c -overlay schema.json`) and run it per
+  mutant with the mutant ID in an environment variable
+  (`MUTATEST_MUTANT=17`); ID unset/0 = original behaviour. Mutants that
+  cannot be expressed as a schema keep today's per-mutant overlay.
+- **Better:** on large packages the build dominates. Measured on the
+  owner's project (`gobrain`, package `everhome.de/brain`,
+  `TestEnergyManagementOnOffs`): the test runs 2.3 s, one mutant run with
+  its rebuild takes ~12 s wall / ~27 s CPU. With schemata the per-mutant
+  cost drops to roughly the test time — about 4× faster there, and
+  without losing a single mutant or exactness (unlike sampling or
+  batching several mutants into one run).
+- **Notes for the implementer (open design points — decide and record in
+  DECISIONS.md, update IDEA.md and the invariants in CLAUDE.md):**
+  - **Invariants:** 1 (never modify originals: still overlay only) and 2
+    (one mutant = one change: exactly one switch active per run) stay. 3
+    (byte-level patches, stable line numbers): write the guards as
+    byte-level insertions on the same lines (no `go/printer`), so
+    positions in panics/test output still match the source.
+  - **Activation helper:** an extra overlay file per package (e.g.
+    `zz_mutatest_schema.go`, unique identifier prefix to avoid clashes)
+    that reads the variable once (`sync.Once`/`init`) and provides
+    `mutatestOn(id) bool`; it must also work in `package main` and in
+    external `_test` packages that only link the code.
+  - **Semantics:** the original expression must be evaluated exactly as
+    before — no double evaluation of side effects (`f() < g()`), same
+    order, short-circuit kept. Expression guards need the static type
+    (types info; without types → per-mutant overlay). Statement guards
+    must not break scoping (`x := …`, labels, `goto`, `defer`,
+    `fallthrough`, `return` inside closures).
+  - **Not switchable at run time → fallback to per-mutant overlay:**
+    constant expressions (`const` declarations, array lengths, `case`
+    constants that must stay unique, `iota`), mutants in files that are
+    not type-checked, anything the schema compiler rejects.
+  - **Compile errors:** if the schema build of a package fails, do not
+    abort: find the offending mutants (bisect or per-mutant check) and
+    move them to the per-mutant fallback; report how many ran via schema.
+  - **Baseline with the schema binary:** run the selected tests once with
+    the switch off; they must be green and their time feeds the automatic
+    timeout (guards make code slightly slower). If it is not green →
+    fall back to per-mutant overlays for that package with a warning.
+  - **Runs:** reuse the per-test machinery (`internal/coverage/pertest.go`:
+    `go tool test2json`, `-test.run`/`-test.skip` selection, process
+    group, timeout); statuses (`KILLED`, `SURVIVED`, `TIMEOUT`,
+    `NO_TESTS`, …) must mean the same as today. `-log-out`, `-keep`,
+    `-test-output` keep working. Coverage is not needed for mutant runs.
+  - **Flag:** start opt-in (`-schemata`), make it the default only after
+    acceptance on calc/inventory and a real project; `-dry-run` output
+    unchanged.
+- **Acceptance:**
+  1. `testdata/calc` and `testdata/inventory`: per-mutant statuses (JSON
+     `id`/`status`) and summary identical with and without `-schemata`.
+  2. Sources unchanged (hash before/after), temp dirs removed (also on
+     SIGINT).
+  3. A package with a constant-expression mutant and a mutant that breaks
+     the schema build still completes; those mutants run via the
+     per-mutant fallback with the same status as today.
+  4. A side-effect case (`f() < g()` where `f`/`g` count calls) proves the
+     original is evaluated exactly once per evaluation.
+  5. Speed: on a package whose build takes longer than its tests, the
+     wall time with `-schemata` is clearly lower (numbers in the item's
+     Done bullet); on calc/inventory not slower than today by more than
+     the one extra build.
+  6. Panic/test output line numbers point to the original source lines.
+
+## v0.5 — planned
+
+Moved from v0.4 on 2026-11-29 (owner decision, see v0.4 above): same item
+numbers, same rules; former `v0.4-N` = `v0.5-N`.
 
 ### 1. Per-test coverage: run only the tests that reach a mutant — NOT ACCEPTED
 - **Change:** record coverage per test (one baseline run per test, or
@@ -1025,11 +1106,11 @@ round.
 
 ## Done
 
-### v0.4 — in progress
+### v0.5 — in progress
 
 | What | How it made the project better |
 |---|---|
-| v0.4-10: `-tests <dirs\|files>` replaces `-files`: a directory selects every test package below it, a `*_test.go` file its package and Test functions (∩ `-run`); mutatest mutates the main-module code those tests execute (any package) and runs only the selected tests per mutant; positional `*_test.go` = `-tests <file>`; wrong paths fail before discovery; `-files` removed; example module `testdata/split` | One obvious way to say "test my code with these tests"; a test folder needs no package pattern; wrong paths fail in ~0 s instead of after the baseline; calc (22 mutants, 77.3 %) and inventory (18, 62.5 %) results and `-dry-run` lists unchanged; gate PASS — verified 2026-11-29, separate agent; open: B18, B19, B20, B21, B22, B23, B24 |
+| v0.5-10: `-tests <dirs\|files>` replaces `-files`: a directory selects every test package below it, a `*_test.go` file its package and Test functions (∩ `-run`); mutatest mutates the main-module code those tests execute (any package) and runs only the selected tests per mutant; positional `*_test.go` = `-tests <file>`; wrong paths fail before discovery; `-files` removed; example module `testdata/split` | One obvious way to say "test my code with these tests"; a test folder needs no package pattern; wrong paths fail in ~0 s instead of after the baseline; calc (22 mutants, 77.3 %) and inventory (18, 62.5 %) results and `-dry-run` lists unchanged; gate PASS — verified 2026-11-29, separate agent; open: B18, B19, B20, B21, B22, B23, B24 |
 | B25 (unverified): `remove-call` skips standard-library logging calls (`log`/`log/slog`) by default; new flag `-skip-calls regexp` (full function name or callee text) for project loggers, `''` disables | Logging calls no longer produce always-surviving mutants; project loggers like `ctx.L` can be excluded — not yet verified by a separate agent |
 | B26 (unverified): no `*`↔`/` swap with constant ±1; no result mutations (`const-bool`, `const-num`, `return-zero`) in unexported functions whose results every caller discards | Fewer always-equivalent false gaps (6 of 62 survivors in the gobrain run were such cases) — not yet verified by a separate agent |
 | B27 (unverified): automatic timeout from the baseline time of the per-test selected tests instead of the whole package; note for slow suites | A hanging mutant in a fast test no longer waits 5× the slowest test of the package (demo: 32 s → 15 s) — not yet verified by a separate agent |

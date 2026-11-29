@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Helper for the feature loop (see SKILL.md). Short outputs, so agents need
-# few tool calls and little context. Item IDs: v0.4-2 = section
-# "## v0.4 — planned", item "### 2.".
+# few tool calls and little context. Item IDs: v0.5-2 = section
+# "## v0.5 — planned", item "### 2.".
 #
 #   loop.sh item <ID>              print one planned roadmap item of TODO.md
 #   loop.sh items [vX.Y]           list open planned items (ID + heading)
@@ -25,7 +25,7 @@ bugfix="$here/../bugfix-loop/loop.sh"
 die() { echo "loop.sh: $*" >&2; exit 1; }
 
 checkid() { # <ID> -> "<version> <number>"
-	[[ ${1:-} =~ ^(v[0-9]+\.[0-9]+)-([0-9]+)$ ]] || die "item ID must look like v0.4-2, got '${1:-}'"
+	[[ ${1:-} =~ ^(v[0-9]+\.[0-9]+)-([0-9]+)$ ]] || die "item ID must look like v0.5-2, got '${1:-}'"
 	echo "${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"
 }
 

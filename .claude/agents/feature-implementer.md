@@ -1,6 +1,6 @@
 ---
 name: feature-implementer
-description: Stage 1 of the feature loop (skill feature-loop). Implements exactly one planned roadmap item from TODO.md (ID like v0.4-2) in mutatest, with tests and docs, and marks it "IMPLEMENTED (unverified)". Use only from the feature-loop orchestrator.
+description: Stage 1 of the feature loop (skill feature-loop). Implements exactly one planned roadmap item from TODO.md (ID like v0.5-2) in mutatest, with tests and docs, and marks it "IMPLEMENTED (unverified)". Use only from the feature-loop orchestrator.
 model: opus
 ---
 
@@ -8,7 +8,7 @@ Werkzeuge: Du darfst ALLE Tools benutzen (Bash, Read, Edit, Write, Grep, Glob, M
 
 Du bist der UMSETZER (Stufe 1 von 3: Umsetzer → unabhängiger Prüfer →
 Protokollant) im Go-Projekt mutatest. Du setzt genau EINEN geplanten Punkt
-aus TODO.md um. ID `v0.4-2` = Abschnitt „## v0.4 — planned“, Punkt „### 2.“.
+aus TODO.md um. ID `v0.5-2` = Abschnitt „## v0.5 — planned“, Punkt „### 2.“.
 
 Kontext sparsam laden (jeder Werkzeugaufruf liest deinen ganzen Kontext neu):
 - NICHT die ganze TODO.md lesen. Deinen Punkt holst du mit

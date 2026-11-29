@@ -273,7 +273,7 @@ in the report even without `-v` (please report them).
 
 ### Planned
 
-Not implemented yet; see [TODO.md](TODO.md) (v0.4, item 8).
+Not implemented yet; see [TODO.md](TODO.md) (v0.5, item 8).
 
 | ID | Change | Example |
 |---|---|---|

@@ -132,7 +132,7 @@ this file is authoritative. What is done and what is open is tracked only in
   - The baseline warning when no test ran at all does not promise
     `NO_TESTS`: if no coverage is written (`TestMain` exits without
     `m.Run`), the mutants are `NOT_COVERED`.
-- **Per-test coverage (v0.4, TODO.md v0.4 #1):** before the mutants run,
+- **Per-test coverage (v0.5, TODO.md v0.5 #1):** before the mutants run,
   every test package that a runnable mutant affects (and that ran a test in
   the baseline) is built once with `go test -c -covermode=set
   -coverpkg=<module>/...`; `<bin> -test.list` names its top-level tests,
@@ -167,14 +167,14 @@ this file is authoritative. What is done and what is open is tracked only in
   - *Default on, opt-out `-per-test=false` (decision):* the item is the main
     speed-up; the baseline cost is one `go test -c` per package plus one
     process per test, but no relink per test. Not run for `-dry-run`
-    (`List`). No caching yet (TODO.md v0.4 #3). The automatic timeout still
+    (`List`). No caching yet (TODO.md v0.5 #3). The automatic timeout still
     uses the whole package's baseline test time (conservative). Known
     limit: a test that passes alone but fails when combined with another
     selected test (shared state) can make the mutant run fail; it is then
     `KILLED`, as a flaky suite would be today.
 - **Process groups (Unix):** `go test` runs with `Setpgid`; on timeout the
   whole group is killed. Other OSes only kill the `go` process.
-- **`-tests` replaces `-files` (owner request 2026-11-29, TODO v0.4 #10):**
+- **`-tests` replaces `-files` (owner request 2026-11-29, TODO v0.5 #10):**
   the owner's model is "which tests?", not "which code?". `-files globs`
   (restrict mutation to matching files) was removed without a deprecation
   period (unreleased, added the same day); its reason — a `*_test.go` in a
@@ -261,3 +261,14 @@ this file is authoritative. What is done and what is open is tracked only in
   in `return b && true` or `return a[i+1]` the expression can still panic
   or call something, so it stays mutated. If a package file or test file
   cannot be parsed, the analysis is off for that package.
+- **Roadmap reordered: mutant schemata are v0.4 (owner decision
+  2026-11-29):** measured on a real project, the per-mutant rebuild of a
+  large package costs ~5× the test time (~12 s per mutant vs 2.3 s test),
+  so compiling all mutants once and switching them at run time
+  (TODO.md v0.4 #1) has the highest value. Batching several mutants into
+  one run was rejected (breaks "one mutant = one change": kills cannot be
+  attributed, mutants mask each other); sampling is not scheduled. All
+  items planned or in progress as v0.4 moved to v0.5 with the same number
+  (`v0.4-N` → `v0.5-N`, a one-time exception to "IDs are never
+  renumbered"); git history, loop branches and PRs before that day keep
+  the old IDs.
