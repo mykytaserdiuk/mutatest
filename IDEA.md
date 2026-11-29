@@ -172,6 +172,41 @@ If it fails, the failing schema packages fall back to per-mutant overlays
 little). Statuses mean the same as without schemata: the same `go test`
 command with the same package/test selection runs per mutant.
 
+### 3.4 Incremental result cache (default on, `-no-cache`)
+
+`internal/cache` stores the status (and run time) of every mutant that
+ran, one JSON file per entry under `<user cache dir>/mutatest/v1/<xx>/`
+(`$MUTATEST_CACHE` overrides the directory, `off` disables), written via
+temp file + rename. The key of an entry hashes, length-prefixed:
+
+- **global** (computed in `pipeline.Run` *before* discovery, so before any
+  go command builds): a format version, the SHA-256 of the running
+  mutatest executable, `go env -json` of the build-relevant variables
+  (`GOVERSION`, `GOOS`, `GOARCH`, `GOFLAGS`, `CGO_*`, `GOEXPERIMENT`,
+  `GOMOD`, `GOWORK`, …), the `go.work`/`go.work.sum` content, the module
+  root and working directory, patterns, `-run`, `-skip`, `-tags`,
+  `-timeout`, effective `-timeout-factor`, `-per-test`, `-schemata`, and
+  the **tree hash**;
+- **tree hash** (`cache.HashTree`, conservative): every `.go` file of the
+  module, every other file in a directory with a `.go` file, everything
+  below `testdata/` (nested modules included), root `go.mod`/`go.sum`/
+  `go.work*`, `vendor/modules.txt` — path, permission bits, size and
+  content each; VCS directories, nested modules outside `testdata/` and
+  the run's own outputs (`-log-out`, `-json` file, the cache) are skipped.
+  The directories of local `replace` directives (`go mod edit -json`) and
+  `go.work` `use` entries (`go work edit -json`) are hashed the same way;
+- **per mutant**: the global key plus ID, file, package, mutator, byte
+  range, original/replacement text and `Tested`.
+
+After generation, mutants with a hit get their entry (`report.Entry.Cached`)
+and are excluded from per-test coverage, schema building and the run; the
+baseline always runs (§3 step 2). Only statuses from a test run are stored
+(`KILLED`, `SURVIVED`, `TIMEOUT`, `COMPILE_ERROR`, `NO_TESTS`). After the
+run — also an interrupted one — the tree hash is computed again: if it
+changed, nothing is stored. Entries unused for 30 days are trimmed (at
+most once a day). Not in the key: other environment variables, files
+outside the hashed set, `-workers`, `-baseline-timeout`; see DECISIONS.md.
+
 ## 4. Mutators (mutation operators)
 
 Each mutator has a stable ID (for config/filters/report).
@@ -269,6 +304,7 @@ mutatest [flags] -tests dirs | *_test.go files
                       of the working tree, plus untracked files); others only counted
   -json file          write a JSON report ("-": JSON to stdout)
   -threshold P        exit code 3 if mutation score < P %
+  -no-cache           run every mutant, neither read nor write the result cache
   -dry-run            only list mutants, run nothing
   -keep               keep temporary mutant files (debugging)
   -v                  verbose output
@@ -323,6 +359,7 @@ internal/report/      text and JSON report, score, threshold
 internal/gotest/      parse `go test -json` output (text, package times, timeout panics)
 internal/testlog/     write per-test log files for -log-out
 internal/gitdiff/     -diff: changed line ranges from git diff (read-only git)
+internal/cache/       incremental result cache: entry store, input hashing (module tree)
 testdata/             example modules for end-to-end tests
 ```
 

@@ -12,15 +12,17 @@ type jsonReport struct {
 }
 
 type jsonSummary struct {
-	Total        int      `json:"total"`
-	Killed       int      `json:"killed"`
-	Survived     int      `json:"survived"`
-	Timeout      int      `json:"timeout"`
-	CompileError int      `json:"compile_error"`
-	NotCovered   int      `json:"not_covered"`
-	Skipped      int      `json:"skipped"`
-	NoTests      int      `json:"no_tests"`
-	Score        *float64 `json:"score"` // percent; null if no mutant was tested
+	Total        int `json:"total"`
+	Killed       int `json:"killed"`
+	Survived     int `json:"survived"`
+	Timeout      int `json:"timeout"`
+	CompileError int `json:"compile_error"`
+	NotCovered   int `json:"not_covered"`
+	Skipped      int `json:"skipped"`
+	NoTests      int `json:"no_tests"`
+	// Cached counts the results taken from the result cache (absent: none).
+	Cached int      `json:"cached,omitempty"`
+	Score  *float64 `json:"score"` // percent; null if no mutant was tested
 	// Diff is present only with -diff: the ref and the number of mutants
 	// on unchanged lines (not in "mutants", not in the score).
 	Diff *jsonDiff `json:"diff,omitempty"`
@@ -44,6 +46,9 @@ type jsonMutant struct {
 	Status      string `json:"status"`
 	DurationMS  int64  `json:"duration_ms"`
 	LogDir      string `json:"log_dir,omitempty"`
+	// Cached: the result comes from the result cache; the mutant did not
+	// run and duration_ms is that of the run that stored it.
+	Cached bool `json:"cached,omitempty"`
 }
 
 // WriteJSON writes all entries and the summary as indented JSON. diff is
@@ -60,6 +65,7 @@ func WriteJSON(w io.Writer, entries []Entry, diff *Diff) error {
 			NotCovered:   s.NotCovered,
 			Skipped:      s.Skipped,
 			NoTests:      s.NoTests,
+			Cached:       s.Cached,
 		},
 		Mutants: make([]jsonMutant, len(entries)),
 	}
@@ -84,6 +90,7 @@ func WriteJSON(w io.Writer, entries []Entry, diff *Diff) error {
 			Status:      e.Status.String(),
 			DurationMS:  e.Duration.Milliseconds(),
 			LogDir:      e.LogDir,
+			Cached:      e.Cached,
 		}
 	}
 	enc := json.NewEncoder(w)

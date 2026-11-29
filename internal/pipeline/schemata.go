@@ -37,7 +37,7 @@ func (s *session) prepareSchemata(ctx context.Context, rc runner.Config) error {
 	byPkg := make(map[string][]mutant.Mutant)
 	total := 0
 	for _, m := range s.mutants {
-		if m.Covered && !m.Ignored && len(s.res.Affected(m.Pkg)) > 0 {
+		if _, hit := s.cached(m); m.Covered && !m.Ignored && !hit && len(s.res.Affected(m.Pkg)) > 0 {
 			byPkg[m.Pkg] = append(byPkg[m.Pkg], m)
 			total++
 		}
