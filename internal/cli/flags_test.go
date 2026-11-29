@@ -10,6 +10,7 @@ import (
 
 	"mutatest/internal/coverage"
 	"mutatest/internal/gotest"
+	"mutatest/internal/mutator"
 )
 
 func TestParseFlags(t *testing.T) {
@@ -27,6 +28,12 @@ func TestParseFlags(t *testing.T) {
 	if !slices.Equal(cfg.Mutators, []string{"arith", "logical"}) {
 		t.Errorf("mutators = %q", cfg.Mutators)
 	}
+	if cfg.SkipCalls == nil || *cfg.SkipCalls != mutator.DefaultSkipCalls {
+		t.Errorf("default skip-calls = %v", cfg.SkipCalls)
+	}
+	if o, err := parseFlags([]string{"-skip-calls", ""}, io.Discard); err != nil || o.skipCalls != "" {
+		t.Errorf("-skip-calls \"\" = %q, %v", o.skipCalls, err)
+	}
 
 	if o, _ := parseFlags(nil, io.Discard); !slices.Equal(o.patterns, []string{"./..."}) {
 		t.Errorf("default patterns = %v", o.patterns)
@@ -39,6 +46,7 @@ func TestParseFlags(t *testing.T) {
 		{"-workers", "0"},
 		{"-threshold", "101"},
 		{"-threshold", "-1"},
+		{"-skip-calls", "("},
 	} {
 		if _, err := parseFlags(bad, io.Discard); err == nil {
 			t.Errorf("%v accepted", bad)

@@ -21,7 +21,7 @@ func (ConstBool) Mutations(n ast.Node, c *Context) []Mutation {
 		return nil
 	}
 	// `x == true → x == false` behaves like equality's `x != true`.
-	if c.operandOfComparison() {
+	if c.operandOfComparison() || c.resultDiscarded(id) {
 		return nil
 	}
 	repl := "true"

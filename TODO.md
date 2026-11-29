@@ -3,7 +3,8 @@
 This file is the single place for **what is done and what comes next**.
 Agents: read it before starting work, and update it when you finish
 something (move the item to "Done", say what changed and why it makes the
-project better). Design details and decisions stay in [IDEA.md](IDEA.md).
+project better). Design details stay in [IDEA.md](IDEA.md), decisions in
+[DECISIONS.md](DECISIONS.md).
 
 Current version: **v0.3** (all tests green, including the end-to-end tests
 on `testdata/calc` and `testdata/inventory` and a real hanging mutant).
@@ -48,7 +49,7 @@ claim comes from the review's self-test and has not been reproduced yet.
 
 **Verification is read-only for code (owner's rule, 2026-11-28):** a
 verification task only checks whether a bug still exists and updates the
-documentation (TODO.md, README.md, CLAUDE.md, IDEA.md). It **never changes
+documentation (TODO.md, README.md, CLAUDE.md, IDEA.md, DECISIONS.md). It **never changes
 code, tests or `testdata/`** — not even to "quickly fix" what it found.
 Throwaway tests go into a copy outside the repository. Fixing is a separate
 task that the owner starts explicitly.
@@ -391,7 +392,7 @@ B-numbers are never reused, so references elsewhere stay valid.
 - **Fix idea:** derive the ID from the mutated file content (or file +
   range + replacement, without the mutator), so equal changes get equal
   IDs regardless of the selection; at least document the limitation in
-  IDEA.md §10 and the README.
+  DECISIONS.md and the README.
 - **Check (2026-11-28, separate agent):** reproduced: `return 5 → return 0` at `inventory.go:55:10` is `2baacaba9493` (const-num) with all mutators and `21a5e9ab9de9` (return-zero) with `-mutators return-zero`; the ID hash includes the mutator (`mutant.go:302`).
 
 ### B13. Other side effects and gaps of the B1 fix
@@ -511,7 +512,7 @@ B-numbers are never reused, so references elsewhere stay valid.
   run with `-run '^$'`) and treat blocks covered only by that run as not
   tested.
 
-### B17. `TestResolveTargets` fails with a `TMPDIR` containing `//`, so the gate is red
+### B17. `TestResolveTargets` fails with a `TMPDIR` containing `//`, so the gate is red — FIXED (unverified)
 - **Found by:** review of v0.4-1, 2026-11-29, separate agent.
 - **Problem:** `internal/cli` `TestResolveTargets` expects the path built
   from `TMPDIR` verbatim (with `//`), while `resolveTargets` normalises it.
@@ -523,6 +524,17 @@ B-numbers are never reused, so references elsewhere stay valid.
   under review; every loop round is affected.
 - **Fix idea:** in the test, compare with `filepath.Clean` / `filepath.EvalSymlinks`
   of the expected path.
+- **Done (found 2026-11-29 while choosing a bug, not fixed in this step):**
+  already changed in commit c024433 (v0.4-10 round 1):
+  `internal/cli/args_test.go` `newModule` uses
+  `filepath.Clean(t.TempDir())`. Checked: `TMPDIR=$TMPDIR/b17x` (macOS
+  `TMPDIR` ends in `/`, so the path has `//`) and `TMPDIR=/tmp//b17y/`
+  → `go test -count=1 ./internal/cli/` ok.
+- **To verify:** run the gate itself (`.claude/skills/feature-loop/loop.sh
+  gate` / bugfix gate, both build `TMPDIR` as `${TMPDIR}/…-loop`); check that
+  no other test in the repo compares raw `t.TempDir()` paths with resolved
+  ones (e.g. `TestResolveTests*`, `TestResolveTargetsWithoutGoMod`) and that
+  a `TMPDIR` behind a symlink (`/tmp` → `/private/tmp`) passes too.
 
 ### B18. An explicit `testdata`, `_x` or `.x` directory passes the early `-tests` check and fails only after discovery
 - **Found by:** review of v0.4-10, 2026-11-29, separate agent.
@@ -560,7 +572,7 @@ B-numbers are never reused, so references elsewhere stay valid.
 - **Problem:** README.md (around line 52, "Directories and package patterns
   say "mutate this package""), the former v0.4-10 item ("positional
   directories … stay "mutate this package"", "mutant.Generate only walks
-  the selected packages") and IDEA §10 (6) are wrong.
+  the selected packages") and DECISIONS.md (6) are wrong.
 - **Evidence:** `mt-4a61518 -dry-run testdata/split/tests/add` and `mt-new`
   with the same argument both mutate `calc/calc.go:6`, i.e. code outside
   the given directory's package. The premise "Generate walks only the
@@ -579,7 +591,7 @@ B-numbers are never reused, so references elsewhere stay valid.
   provided but not defined: -files". The implementer named this in "To
   verify".
 - **Consequence:** TODO.md, the single status source, contradicts the code.
-- **Fix idea:** mark the entry "removed in v0.4-10" or point to IDEA §10.
+- **Fix idea:** mark the entry "removed in v0.4-10" or point to DECISIONS.md.
 
 ### B22. (suspected) `-tests` in a `go.work` workspace mutates only the module of the tests; docs and invariant 9 are imprecise, no test
 - **Found by:** review of v0.4-10, 2026-11-29, separate agent.
@@ -593,7 +605,7 @@ B-numbers are never reused, so references elsewhere stay valid.
   matches positional directories; not measured: which reading the owner
   intends ("the module code these tests execute" can be read differently).
 - **Consequence:** unclear contract; the invariant wording does not match.
-- **Fix idea:** state "the module of the selected tests" in README, IDEA §10
+- **Fix idea:** state "the module of the selected tests" in README, DECISIONS.md
   and CLAUDE.md invariant 9; add a workspace test case.
 
 ### B23. Test gaps for `-tests`
@@ -626,7 +638,7 @@ B-numbers are never reused, so references elsewhere stay valid.
 
 ---
 
-### B25. `remove-call` on logging calls floods the survivors with noise
+### B25. `remove-call` on logging calls floods the survivors with noise — FIXED (unverified)
 - **Found by:** real run on an external project (gobrain, `main` package,
   `energymanagement_1_test.go` with mutatest 4a61518
   `-files energymanagement.go`, built with go1.27.4), 2026-11-29.
@@ -645,8 +657,35 @@ B-numbers are never reused, so references elsewhere stay valid.
   it configurable for project loggers (e.g. `-skip-calls regexp`, or the
   config file v0.4-7). Decide and document the rule in IDEA.md;
   table-driven cases per skipped and per still-mutated call.
+- **Done (2026-11-29, manual fix outside the loop):**
+  `internal/mutator/statements.go`: `RemoveCall` got a field
+  `Skip *regexp.Regexp`, matched against the called function's
+  `types.Func.FullName()` (methods, interface methods, generic functions
+  via `Origin`) or the callee's source text; `DefaultSkipCalls` = plain
+  logging of `log` / `log/slog` (`Print*`, `Debug*`, `Info*`, `Warn*`,
+  `Error*`, `Log`, `LogAttrs`, `*Context`), not `Fatal*`/`Panic*`/`Set*`,
+  not `fmt.Print*`. `mutator.All()` uses the default; `WithSkipCalls`
+  replaces it. New flag `-skip-calls regexp` (`internal/cli/flags.go`,
+  validated before the baseline; replaces the default, `''` disables) →
+  `pipeline.Config.SkipCalls *string` (nil = default). Tests:
+  `mutator_test.go` (default skips 9 log/slog forms; keeps `log.Fatal`,
+  `l.Panicf`, `log.SetFlags`, `fmt.Println`, plain call; zero value keeps
+  log; skip by full name `(*p.Ctx).L`, by callee text `\.L$`, interface
+  method, generic function), `flags_test.go` (default, `''`, invalid
+  regexp). README flag table + mutator table, IDEA §4, §6, decision in DECISIONS.md.
+  Manual: module with `log.Printf`, `slog.Info`, `c.L(…)`, `bump()` →
+  `-dry-run -mutators remove-call`: default 2 mutants (`c.L`, `bump`),
+  `-skip-calls='\.L$'` 3 (log/slog again, no `c.L`), `-skip-calls=` 4.
+- **To verify:** rerun the gobrain case (`energymanagement_1_test.go`) with
+  `-skip-calls '<default>|\.L$'` (or its full name `(*…).L`) and check the
+  18 `ctx.L` survivors are gone and nothing else disappeared; check that
+  mutant IDs of the remaining mutants are unchanged against 4a61518 (B12:
+  IDs may depend on the mutant set); check third-party loggers (zap,
+  logrus) are reachable by full name; decide whether "replaces the
+  default" is the wanted UX (the owner may prefer an additive flag); the
+  config file (v0.4-7) does not exist yet, so only the flag configures it.
 
-### B26. Mutators produce mutants that are always equivalent
+### B26. Mutators produce mutants that are always equivalent — FIXED (unverified)
 - **Found by:** same run as B25, 2026-11-29. Specific cases of B2.
 - **Problem / evidence:**
   - `arith` turns `x * -1` into `x / -1`; for integers both are `-x`.
@@ -663,8 +702,38 @@ B-numbers are never reused, so references elsewhere stay valid.
   constant `1` or `-1`; for result mutations, skip unexported functions
   whose results are discarded at every call site in the package. "No
   mutation" cases for both in `mutator_test.go`.
+- **Done (2026-11-29, manual fix outside the loop):** `arith`
+  (`internal/mutator/binary.go`, `isUnitConst`): no `*`↔`/` swap when the
+  right operand is the constant 1 or -1. New `internal/mutator/discarded.go`:
+  `Context.resultDiscarded` / `inDiscardedFunc` / `discardedFuncs` — an
+  unexported function or method, called ≥1× and only as a statement
+  (`f()`, `go f()`, `defer f()`), never used as a value, its name not used
+  in any in-package `*_test.go` (`mutator.TestNames`), for methods no
+  interface method of the package with the same name; then `const-bool`,
+  `const-num` (whole result only) and `return-zero` skip its return
+  results. `mutator.Context` got `Files` and `TestNames`;
+  `internal/mutant/mutant.go` fills them (`inPackageTestNames`; analysis
+  off if a package or test file does not parse). Tests in
+  `mutator_test.go`: 7 arith cases (±1 skipped; `1 * a`, `a * -2`, `a + 1`,
+  `a % 1` still mutated), 12 discarded-result cases (statement/defer/go
+  calls skipped; used once, exported, never called, func value, named in
+  test, interface method name, func literal, partial result still
+  mutated; const-num, return-zero, generic). Docs: README mutator table +
+  "Results nobody reads", IDEA §4, DECISIONS.md. Manual (`-dry-run`, module
+  with `v.disable(p)` discarded, `_ = checked(p)`, `p * -1`): HEAD 4
+  mutants, fix 2 (`false→true` in `disable` and `p * -1 → p / -1` gone),
+  the remaining IDs unchanged.
+- **To verify:** rerun the gobrain file and check the 4 `parent.power * -1`
+  and the 2 `disableLastLowerPriority` survivors are gone and no killed
+  mutant disappeared; try a function only called from another package's
+  code via an exported wrapper (must still be skipped only if all its uses
+  are statements); method values (`f := v.g`), method expressions
+  (`(*m).g`), calls through embedded structs, `//go:linkname`, build-tag
+  variants of test files; whether reflect-based callers (e.g. `reflect`
+  `MethodByName`) matter — unexported methods are not reachable by
+  reflection calls, so they should not.
 
-### B27. Slow suites make each timeout mutant cost ~36 minutes
+### B27. Slow suites make each timeout mutant cost ~36 minutes — FIXED (unverified)
 - **Found by:** same run as B25, 2026-11-29.
 - **Problem:** the automatic timeout is `-timeout-factor` (5) × the test
   time of the affected packages. With a slow suite (minutes, tests wait
@@ -679,6 +748,28 @@ B-numbers are never reused, so references elsewhere stay valid.
   actually run for the mutant (per-test data exists since v0.4-1) instead
   of the whole package; or cap it and print a hint ("slow suite: consider
   -timeout"). Document in README "Timeouts".
+- **Done (2026-11-29, manual fix outside the loop):**
+  `internal/gotest/gotest.go` `TestTimes` (baseline time of each
+  top-level test per package). `internal/pipeline/pipeline.go`:
+  `timeoutPolicy.limit(pkgs, tests)` uses, when per-test selected `tests`,
+  the package's time outside top-level tests + the selected tests' times,
+  capped at the package time (`testRunTime`); `slowest` + a log note
+  "slow suite … consider a fixed -timeout" if some mutant may wait > 5 min
+  (`slowSuiteHint`). Tests: `TestTimeoutPolicyPerTest` (9 cases: all,
+  fast/slow/both/unknown test, parallel cap, missing data, minimum; the
+  note helper), `TestTestTimes`. Docs: README flag table + "Timeouts",
+  IDEA §6, DECISIONS.md. Manual: module with `TestFast` (hits the mutant,
+  an endless loop) and `TestSlow` (sleeps 4 s): HEAD limit test 21.7 s /
+  kill 31.7 s (run 32 s), fix test 5 s / kill 15 s (run 15 s), both
+  `TIMEOUT`.
+- **To verify:** rerun the gobrain case and compare the 3 `TIMEOUT` run
+  times (were 2147 s each); check that no mutant becomes a false `TIMEOUT`
+  because the baseline time of a test is much lower than with the mutant
+  (cache warm-up, `TestMain` setup attributed to overhead); check with
+  `t.Parallel` tests and with `-per-test=false` (must keep the old limit);
+  check that the note appears only for slow suites; the kill allowance
+  (build time) is unchanged and dominates for fast tests (15 s for a 5 s
+  test limit).
 
 ### B28. (reported) Wall time far above the sum of mutant run times
 - **Found by:** same run as B25, 2026-11-29. **Not reproduced.**
@@ -691,6 +782,35 @@ B-numbers are never reused, so references elsewhere stay valid.
 - **Next step:** reproduce on a machine that does not sleep, log start/end
   per worker and compare with `duration_ms`; only then decide whether this
   is a mutatest bug.
+
+### B29. Fully generated packages are type-checked although they never get mutants
+- **Found by:** owner's manual run on a real project, 2026-11-29.
+- **Problem:** a package whose Go files are all generated
+  (`// Code generated … DO NOT EDIT.`) never gets a mutant, but it is still
+  parsed and type-checked when the selected tests execute any of its code
+  — typically `func init()` of go-swagger models, which runs at start of
+  every test binary that links the package. Type errors (e.g. from a
+  toolchain mismatch) then produce type-checking warnings for packages
+  that are irrelevant to the run.
+- **Evidence:** `bin/mutatest ../../github/gobrain/energymanagement_1_test.go`
+  (module `go 1.27.4`, mutatest built with 1.26.5) prints warnings like
+  `warning: type-checking everhome.de/brain/api/amazonseller/amazon_feeds_v20210630_models: …/feed.go:10:2: could not import encoding/json …`
+  for ~10 `api/amazonseller/...` packages; their files (e.g. `feed.go`)
+  carry the generated header and have `init()` functions. The user read
+  this as "mutatest touches files unrelated to my test file".
+- **Cause:** `internal/mutant/mutant.go`, `generatePackage`: the early exit
+  (`:193`) checks only `opts.skipFile` (executed / `-uncovered`); the
+  generated check `ast.IsGenerated(f)` comes after type-checking (`:263`).
+- **Consequence:** noise and wasted time (parse + type-check) on generated
+  packages; warnings make users believe unrelated code is mutated.
+  Related to B15 (warnings for files that get no mutants) and B16 (code
+  executed only by `init()`).
+- **Fix idea:** before type-checking, check whether at least one file is
+  executed **and** not generated (cheap: parse only the header comments,
+  `parser.PackageClauseOnly|parser.ParseComments`, then
+  `ast.IsGenerated`); skip the package otherwise. Test: package with only
+  generated files and an executed `init()` → no type-checking, no warning,
+  no mutants; mixed package (one handwritten executed file) unchanged.
 
 ## v0.4 — planned
 
@@ -786,7 +906,7 @@ round.
       ./...`: `calls += 2 → calls -= 2` and `→ calls += 3` SURVIVED with,
       KILLED without; score 40 % with, 60 % without. Acceptance 4 only
       covers "fails alone", not "passes alone, detects combined". Fix idea:
-      document as known limit (README, IDEA §10); optionally run tests with
+      document as known limit (README, DECISIONS.md); optionally run tests with
       shared state together, or hint to re-check SURVIVED with
       `-per-test=false`.
     - **F2 (medium, measured): coverage of skipped tests is discarded.**
@@ -799,7 +919,7 @@ round.
       exists; B5's "skip does not count" applies to NO_TESTS, not to the
       selection.
     - **F3 (medium, measured): docs promise too much.** README "How it
-      works" step 5 and IDEA §10 only name "fails alone" / "fails combined
+      works" step 5 and DECISIONS.md only name "fails alone" / "fails combined
       → KILLED"; F1 and F2 are missing, so users take SURVIVED as certain.
       Fix idea: describe both limits and point to `-per-test=false`.
     - **F4 (low, suspected — derived from code, measured only with 3 s):**
@@ -889,6 +1009,47 @@ round.
 - Equivalent mutants: consider heuristics that skip obvious ones
   (e.g. `a > b` vs `a >= b` when both branches return the same value).
 
+### 11. `-skip-failing`: ignore tests that are already red without mutation (owner request 2026-11-29)
+- **Change:** new opt-in flag `-skip-failing` (default off). When the
+  baseline has failing tests, mutatest does not abort; it collects every
+  failing **top-level test per package** from the `-json` events
+  (`internal/gotest`), prints a warning listing them, and runs the rest of
+  the pipeline as if they did not exist: they never run for any mutant and
+  their coverage does not count. Design and rules: IDEA.md §8
+  "`-skip-failing`".
+- **Better:** projects with a few known-broken tests (or a red test on
+  `master` that is not yours to fix) can still be mutation-tested without
+  first editing tests or crafting a `-skip` regex by hand; without the flag
+  behaviour is unchanged (baseline must be green).
+- **Notes for the implementer:**
+  - Exclusion must be **per package**: a global `-skip '^TestX$'` would also
+    drop a passing `TestX` in another package. Per-test mode already builds
+    a per-package `-run` list — remove ignored tests there; for
+    `-per-test=false` build a per-package `-skip` (or `-run` without them).
+  - Coverage: the baseline profile includes the failing tests' blocks.
+    Re-measure coverage without the ignored tests (or use per-test
+    coverage and drop their entries) so code executed only by them gets no
+    mutants / is `NOT_COVERED` with `-uncovered`.
+  - Still abort (with a clear message) on: build or vet failure, baseline
+    timeout, a failure not attributable to a top-level test (panic /
+    `os.Exit` / `TestMain` failure — later tests never ran), and when no
+    test remains after ignoring.
+  - A failing subtest ignores its whole top-level test.
+  - Report: list ignored tests in the text summary (warning on stderr) and
+    in the JSON report (new field, e.g. `ignored_tests: [{package, test}]`);
+    `-test-output` / `-log-out` should still show why they failed.
+  - Combination with `-tests` / positional `*_test.go`: if every selected
+    test fails, abort ("no test left").
+  - CLAUDE.md invariant 5 ("the baseline must be green") needs a precise
+    wording: with `-skip-failing` it applies to the non-ignored tests.
+    Record the decision in DECISIONS.md and update the README flag table.
+  - Tests: an example module (or a case in `testdata/`) with one
+    deliberately failing test: without the flag → abort as today; with it →
+    the run completes, the failing test is listed, never runs per mutant
+    (check via `-log-out`), and a mutant killed only by that test is not
+    counted as `KILLED`. Plus a same-named passing test in another package
+    that must still run.
+
 ---
 
 ## Done
@@ -898,6 +1059,9 @@ round.
 | What | How it made the project better |
 |---|---|
 | v0.4-10: `-tests <dirs\|files>` replaces `-files`: a directory selects every test package below it, a `*_test.go` file its package and Test functions (∩ `-run`); mutatest mutates the main-module code those tests execute (any package) and runs only the selected tests per mutant; positional `*_test.go` = `-tests <file>`; wrong paths fail before discovery; `-files` removed; example module `testdata/split` | One obvious way to say "test my code with these tests"; a test folder needs no package pattern; wrong paths fail in ~0 s instead of after the baseline; calc (22 mutants, 77.3 %) and inventory (18, 62.5 %) results and `-dry-run` lists unchanged; gate PASS — verified 2026-11-29, separate agent; open: B18, B19, B20, B21, B22, B23, B24 |
+| B25 (unverified): `remove-call` skips standard-library logging calls (`log`/`log/slog`) by default; new flag `-skip-calls regexp` (full function name or callee text) for project loggers, `''` disables | Logging calls no longer produce always-surviving mutants; project loggers like `ctx.L` can be excluded — not yet verified by a separate agent |
+| B26 (unverified): no `*`↔`/` swap with constant ±1; no result mutations (`const-bool`, `const-num`, `return-zero`) in unexported functions whose results every caller discards | Fewer always-equivalent false gaps (6 of 62 survivors in the gobrain run were such cases) — not yet verified by a separate agent |
+| B27 (unverified): automatic timeout from the baseline time of the per-test selected tests instead of the whole package; note for slow suites | A hanging mutant in a fast test no longer waits 5× the slowest test of the package (demo: 32 s → 15 s) — not yet verified by a separate agent |
 
 ### `-files` filter (owner request 2026-11-29, outside the roadmap; not reviewed by a separate agent)
 - **What:** new flag `-files globs` restricts which files get mutants
@@ -907,7 +1071,7 @@ round.
   `internal/pipeline/pipeline.go` (`Config.Files`), `internal/cli/flags.go`.
   Tests: `TestMatchFile`, `TestGenerateFilesFilter` (filter, excluded
   unparsable file gives no warning, no-match and malformed glob are
-  errors), `TestParseFlagsFiles`. Decision in IDEA.md §10.
+  errors), `TestParseFlagsFiles`. Decision in DECISIONS.md.
 - **Improved:** `mutatest path/x_test.go` in a large package mutated every
   file the tests touch (real case: 1390 mutants, ~10 h estimated for one
   file under test). With `-files x.go` only that file is mutated, and
@@ -937,7 +1101,7 @@ round.
 | New packages `internal/gotest` (parse `go test -json`) and `internal/testlog` (write per-test logs) | One place for test-output parsing, shared by baseline, runner and logging. |
 | E2E test with a real hanging mutant (`i++ → i--` in `SumTo`, `-timeout 2s`) | Proves that timeouts are detected quickly and logs are written. |
 
-Decisions made in v0.3 (details in IDEA.md §10):
+Decisions made in v0.3 (details in DECISIONS.md):
 
 - Mutant log directory name: `<file>_<line>_<col>_<mutator>_<id>` —
   readable, and unique thanks to the stable mutant ID.
@@ -966,7 +1130,7 @@ Fixed after v0.3:
   regression: `testdata/calc` 22 (16/5/1, 77.3 %) and `testdata/inventory`
   18 (10/6/0, 62.5 %) identical per mutant, `-dry-run` identical,
   `loop.sh gate` PASS. Subtest filter (`-run 'TestP/none$'`) stays
-  `SURVIVED` by documented decision (IDEA.md §10). Not measured: flaky
+  `SURVIVED` by documented decision (DECISIONS.md). Not measured: flaky
   second baseline run, runtime on large modules, `go.work`, Windows,
   summary-line parsers, "assert, then `t.Skip`". Limit: see B16.
 - **`return-zero` produced mutants that did not compile (B9, ~90 %).**

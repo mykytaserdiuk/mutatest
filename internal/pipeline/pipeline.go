@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -54,6 +55,9 @@ type Config struct {
 	// PerTest records the coverage of every single test before the mutants
 	// run and runs each mutant only with the tests that execute it.
 	PerTest bool
+	// SkipCalls is the regexp of calls remove-call leaves alone (see
+	// mutator.RemoveCall.Skip). nil: mutator.DefaultSkipCalls; "": none.
+	SkipCalls *string
 
 	Logf func(format string, args ...any) // progress messages; may be nil
 	// OnResult is called after each mutant, in completion order, never
@@ -99,17 +103,29 @@ func Run(ctx context.Context, cfg Config) ([]report.Entry, error) {
 	}
 	rc := runner.Config{Dir: s.dir, Tags: cfg.Tags, Run: cfg.Run, Skip: cfg.Skip}
 	cfg.logf("testing %d mutants with %d workers (%s)…", len(s.mutants), workers, s.timeouts)
+	var pkgSets [][]string
+	for _, m := range s.mutants {
+		pkgSets = append(pkgSets, s.res.Affected(m.Pkg))
+	}
+	if worst := s.timeouts.slowest(pkgSets); worst > slowSuiteHint {
+		cfg.logf("note: slow suite, a mutant that hangs may run up to %s before it times out; consider a fixed -timeout", worst.Round(time.Second))
+	}
 
 	return s.runAll(ctx, rc, workers)
 }
 
 // timeoutPolicy computes the limits of each mutant run.
 type timeoutPolicy struct {
-	fixed   time.Duration            // -timeout; 0 means automatic
-	factor  float64                  // automatic: factor × package test time
-	pkgTime map[string]time.Duration // test time per package from the baseline
-	build   time.Duration            // allowance for building a mutant
+	fixed    time.Duration                       // -timeout; 0 means automatic
+	factor   float64                             // automatic: factor × test time
+	pkgTime  map[string]time.Duration            // test time per package from the baseline
+	testTime map[string]map[string]time.Duration // time of each top-level test per package from the baseline
+	build    time.Duration                       // allowance for building a mutant
 }
+
+// slowSuiteHint is the automatic per-mutant test timeout above which the
+// run suggests a fixed -timeout (B27).
+const slowSuiteHint = 5 * time.Minute
 
 func newTimeoutPolicy(cfg Config, base *coverage.Baseline) timeoutPolicy {
 	factor := cfg.TimeoutFactor
@@ -122,31 +138,67 @@ func newTimeoutPolicy(cfg Config, base *coverage.Baseline) timeoutPolicy {
 	}
 	// The baseline wall time minus the slowest package roughly is build time.
 	return timeoutPolicy{
-		fixed:   cfg.Timeout,
-		factor:  factor,
-		pkgTime: base.PackageTimes,
-		build:   max(base.Duration-slowest, minBuildAllowance),
+		fixed:    cfg.Timeout,
+		factor:   factor,
+		pkgTime:  base.PackageTimes,
+		testTime: gotest.TestTimes(base.Events),
+		build:    max(base.Duration-slowest, minBuildAllowance),
 	}
 }
 
-// limit returns the limits for a mutant whose tests run in pkgs.
-func (p timeoutPolicy) limit(pkgs []string) runner.Limit {
+// limit returns the limits for a mutant whose tests run in pkgs. tests are
+// the top-level tests selected by per-test coverage (nil: all tests of
+// pkgs); then the automatic limit is based on their baseline time only.
+func (p timeoutPolicy) limit(pkgs, tests []string) runner.Limit {
 	test := p.fixed
 	if test <= 0 {
 		var sum time.Duration
 		for _, pkg := range pkgs {
-			sum += p.pkgTime[pkg]
+			sum += p.testRunTime(pkg, tests)
 		}
 		test = max(time.Duration(float64(sum)*p.factor), minTestTimeout)
 	}
 	return runner.Limit{Test: test, Kill: test + p.build}
 }
 
+// testRunTime estimates how long running tests (nil: all) of pkg takes:
+// the package's time outside its top-level tests (TestMain, init) plus the
+// baseline time of the selected tests, never more than the whole package.
+func (p timeoutPolicy) testRunTime(pkg string, tests []string) time.Duration {
+	total := p.pkgTime[pkg]
+	times := p.testTime[pkg]
+	if tests == nil || len(times) == 0 {
+		return total
+	}
+	var all, selected time.Duration
+	for _, d := range times {
+		all += d
+	}
+	for _, name := range tests {
+		selected += times[name]
+	}
+	overhead := max(total-all, 0) // all > total with parallel tests
+	return min(overhead+selected, total)
+}
+
+// slowest returns the largest automatic test limit a mutant affecting one
+// of pkgSets may get (0 with a fixed -timeout).
+func (p timeoutPolicy) slowest(pkgSets [][]string) time.Duration {
+	if p.fixed > 0 {
+		return 0
+	}
+	var worst time.Duration
+	for _, pkgs := range pkgSets {
+		worst = max(worst, p.limit(pkgs, nil).Test)
+	}
+	return worst
+}
+
 func (p timeoutPolicy) String() string {
 	if p.fixed > 0 {
 		return fmt.Sprintf("timeout %s per mutant", p.fixed)
 	}
-	return fmt.Sprintf("timeout %g× package test time, at least %s", p.factor, minTestTimeout)
+	return fmt.Sprintf("timeout %g× test time of the selected tests, at least %s", p.factor, minTestTimeout)
 }
 
 // session is the state prepared before any mutant runs.
@@ -175,6 +227,15 @@ func open(ctx context.Context, cfg Config) (_ *session, err error) {
 	mutators, err := mutator.Select(cfg.Mutators)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.SkipCalls != nil {
+		var re *regexp.Regexp
+		if *cfg.SkipCalls != "" {
+			if re, err = regexp.Compile(*cfg.SkipCalls); err != nil {
+				return nil, fmt.Errorf("skip-calls: %w", err)
+			}
+		}
+		mutators = mutator.WithSkipCalls(mutators, re)
 	}
 	var logDir string
 	if cfg.LogDir != "" {
@@ -479,7 +540,7 @@ func (s *session) test(ctx context.Context, rc runner.Config, m mutant.Mutant) (
 		pkgs, tests, rc.Skip = sel.Packages, sel.Tests, sel.Skip
 	}
 
-	lim := s.timeouts.limit(pkgs)
+	lim := s.timeouts.limit(pkgs, tests)
 	out, err := runner.Run(ctx, rc, overlayPath, pkgs, lim)
 	if err != nil {
 		return e, err

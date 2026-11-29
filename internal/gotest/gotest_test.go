@@ -38,6 +38,18 @@ func TestPackageTimes(t *testing.T) {
 	}
 }
 
+func TestTestTimes(t *testing.T) {
+	evs := Parse([]byte(run + `{"Action":"pass","Package":"example.com/a","Test":"TestX/sub","Elapsed":0.5}
+{"Action":"skip","Package":"example.com/b","Test":"TestS","Elapsed":0.002}
+{"Action":"output","Package":"example.com/b","Test":"TestS","Output":"x\n"}
+`))
+	got := TestTimes(evs)
+	if len(got) != 2 || len(got["example.com/a"]) != 1 || got["example.com/a"]["TestX"] != time.Millisecond ||
+		got["example.com/b"]["TestS"] != 2*time.Millisecond {
+		t.Errorf("TestTimes = %v", got)
+	}
+}
+
 func TestTimedOut(t *testing.T) {
 	out := `{"Action":"output","Package":"p","Test":"TestHang","Output":"panic: test timed out after 2s\n"}
 {"Action":"output","Package":"p","Test":"TestHang","Output":"\trunning tests:\n"}

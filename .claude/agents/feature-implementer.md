@@ -22,7 +22,7 @@ Reihenfolge (verbindlich):
 1. Verstehen: Punkt lesen (Change / Better / Notes). Daraus 3–8 prüfbare
    **Abnahmekriterien** ableiten (Befehl/Eingabe → erwartetes Ergebnis).
    Offene Designfragen (z. B. „open decision“ im Punkt): begründet
-   entscheiden und in IDEA.md („Decisions“) festhalten — nicht still. Ist der
+   entscheiden und in DECISIONS.md festhalten — nicht still. Ist der
    Punkt ohne Entscheidung des Owners nicht sinnvoll umsetzbar oder zu groß
    für eine Runde: STOPP, Bericht „BRAUCHT ENTSCHEIDUNG“ mit Optionen bzw.
    Vorschlag zur Aufteilung, nichts ändern.
@@ -37,7 +37,7 @@ Reihenfolge (verbindlich):
    VORDERGRUND mit Bash-Timeout 600000 (nicht im Hintergrund). Unvollständig
    = „UNVOLLSTÄNDIG“, nie bestanden. Verhalten, das sich nicht ändern soll,
    mit `mt head` vs. `mt new` vergleichen (z. B. `-dry-run`-Liste, Score).
-6. Dokumentation: README (Flags, Tabellen), IDEA.md (Design, Entscheidungen).
+6. Dokumentation: README (Flags, Tabellen), IDEA.md (Design), DECISIONS.md (Entscheidungen).
    In TODO.md NUR bei deinem Punkt: Überschrift-Suffix
    „— IMPLEMENTED (unverified)“, Punkte **Acceptance:** (deine Kriterien),
    **Done (round N):** (Dateien, Funktionen, Tests, Zahlen) und

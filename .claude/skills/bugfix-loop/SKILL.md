@@ -98,7 +98,7 @@ these headings:
    interruptions (limits, resumes, refused briefs), measured cost if
    available (`loop.sh usage`), otherwise say "not measured".
 4. **New bugs found** — every new B-number with title and one line why;
-   "none" if none. Also decisions taken (where recorded, e.g. IDEA.md §10).
+   "none" if none. Also decisions taken (where recorded, e.g. DECISIONS.md).
 5. **What changed** — short list of the behaviour change and the files.
 6. **Checks** — orchestrator's own gate (`go test -count=1`, vet, gofmt),
    broad runs and their numbers, snapshot of the read-only verifier.
@@ -181,7 +181,7 @@ agent files hold the rules; briefs stay short:
 
 1. `loop.sh gate` yourself — never report "tests green" from an agent's
    report alone; a gate FAIL means the round is not done.
-2. `git status`: only the files of this bug + TODO.md (+ README/IDEA if the
+2. `git status`: only the files of this bug + TODO.md (+ README/IDEA/DECISIONS if the
    decider said so). Report anything else (one round left an untracked
    `testdata/calc/baseline.cover` of unknown origin).
 3. `loop.sh usage <transcripts>` for the three agents (transcripts:

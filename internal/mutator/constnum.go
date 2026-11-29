@@ -15,7 +15,7 @@ func (ConstNum) ID() string { return "const-num" }
 
 func (ConstNum) Mutations(n ast.Node, c *Context) []Mutation {
 	lit, ok := n.(*ast.BasicLit)
-	if !ok || (lit.Kind != token.INT && lit.Kind != token.FLOAT) || !c.mutableLiteral(lit) {
+	if !ok || (lit.Kind != token.INT && lit.Kind != token.FLOAT) || !c.mutableLiteral(lit) || c.resultDiscarded(lit) {
 		return nil
 	}
 	v := constant.MakeFromLiteral(lit.Value, lit.Kind, 0)

@@ -8,9 +8,11 @@
 green reveal gaps in the test suite.
 
 **Read [IDEA.md](IDEA.md) first.** It contains the concept, pipeline,
-mutators, status definitions, CLI draft, architecture and roadmap. IDEA.md is
-the source of truth for the design. If you change a design decision, update
-IDEA.md in the same step.
+mutators, status definitions, CLI draft and architecture. IDEA.md is the
+source of truth for the design and must not track progress (what is done
+belongs in TODO.md only). Decisions with their rationale go into
+[DECISIONS.md](DECISIONS.md). If you change a design decision, update
+IDEA.md/DECISIONS.md in the same step.
 
 ## Git and GitHub rules (from the project owner — mandatory)
 
@@ -185,7 +187,7 @@ go test ./...
     the next agent must be able to start from this description;
   - **Verification never changes code (owner's rule).** A task "check
     whether bugs are fixed" may only check and update documentation
-    (TODO.md, README.md, CLAUDE.md, IDEA.md). It must not edit code, tests
+    (TODO.md, README.md, CLAUDE.md, IDEA.md, DECISIONS.md). It must not edit code, tests
     or `testdata/`, not even to fix what it found; throwaway tests go into a
     copy outside the repository. Fixing is a separate task that the owner
     starts explicitly;
@@ -205,7 +207,7 @@ go test ./...
   new bug entry. One loop per checkout; run the two loops in parallel only
   in separate worktrees.
 - Don't silently decide open design questions: record the decision and its
-  rationale briefly in IDEA.md (e.g. in a new "Decisions" section).
+  rationale briefly in DECISIONS.md.
 - Known `-overlay` limitations (cgo, `//go:embed`, `go.mod`) are described in
   IDEA.md §2. Don't try to work around them without documenting it.
 - Communicate with the user in the language of the user's input (reply in

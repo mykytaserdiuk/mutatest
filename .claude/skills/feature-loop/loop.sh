@@ -54,7 +54,7 @@ items() {
 nextbug() {
 	local max
 	max=$({
-		cat "$root/TODO.md" "$root/IDEA.md" "$root/README.md" 2>/dev/null || true
+		cat "$root/TODO.md" "$root/IDEA.md" "$root/DECISIONS.md" "$root/README.md" 2>/dev/null || true
 		git -C "$root" log --all --format=%B 2>/dev/null || true
 	} | grep -oE '\bB[0-9]+\b' | sed 's/^B//' | sort -n | tail -1)
 	echo "B$((${max:-0} + 1))"

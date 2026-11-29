@@ -40,7 +40,7 @@ Pflichtprüfungen, jede mit Befehl und Ist/Soll:
    Aufräumen, nur Hauptmodul, keine neue Abhängigkeit ohne Begründung).
 5. Tests: decken sie das Versprechen inkl. Negativfällen ab? Würde ein
    naheliegender Fehler in der neuen Logik von einem Test bemerkt?
-6. Doku: README/IDEA.md stimmen mit dem gemessenen Verhalten überein.
+6. Doku: README/IDEA.md/DECISIONS.md stimmen mit dem gemessenen Verhalten überein.
 7. `loop.sh gate`.
 
 Urteil (genau eins):

@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"regexp"
 	"slices"
 	"testing"
 )
@@ -32,7 +33,7 @@ func mutations(t *testing.T, m Mutator, src string) []string {
 		t.Fatalf("type check: %v", err)
 	}
 	var got []string
-	c := &Context{Fset: fset, Src: []byte(full), Info: info, Pkg: pkg}
+	c := &Context{Fset: fset, Src: []byte(full), Info: info, Pkg: pkg, Files: []*ast.File{f}, TestNames: map[string]bool{"checkedByTest": true}}
 	Walk(f, c, []Mutator{m}, func(_ Mutator, mt Mutation) {
 		s, e := fset.Position(mt.Start).Offset, fset.Position(mt.End).Offset
 		got = append(got, full[s:e]+"→"+mt.Replacement)
@@ -71,6 +72,14 @@ func TestMutators(t *testing.T) {
 		{"arith string concat", Arith{}, `func f(a, b string) string { return a + b }`, nil},
 		{"arith constant expr", Arith{}, `const c = 1 + 2`, nil},
 		{"arith mul by zero", Arith{}, `func f(a int) int { return a * 0 }`, nil},
+		// B26: x*±1 and x/±1 are always equivalent.
+		{"arith mul by minus one", Arith{}, `func f(a int) int { return a * -1 }`, nil},
+		{"arith mul by one", Arith{}, `func f(a float64) float64 { return a * 1.0 }`, nil},
+		{"arith div by minus one", Arith{}, `const m = -1; func f(a int) int { return a / m }`, nil},
+		{"arith one times x", Arith{}, `func f(a int) int { return 1 * a }`, []string{"*→/"}},
+		{"arith mul by two", Arith{}, `func f(a int) int { return a * -2 }`, []string{"*→/"}},
+		{"arith add one", Arith{}, `func f(a int) int { return a + 1 }`, []string{"+→-"}},
+		{"arith rem one", Arith{}, `func f(a int) int { return a % 1 }`, []string{"%→*"}},
 		{"arith named numeric", Arith{}, `type D int64; func f(a, b D) D { return a * b }`, []string{"*→/"}},
 
 		{"relational", Relational{}, `func f(a, b int) bool { return a < b && a >= b }`, []string{"<→<=", ">=→>"}},
@@ -117,7 +126,42 @@ func TestMutators(t *testing.T) {
 
 		{"remove-call", RemoveCall{}, `func g() {}; func f() { g() }`, []string{"g()→if false { g() }"}},
 		{"remove-call panic", RemoveCall{}, `func f() int { panic("x") }`, nil},
+		// B25: logging calls of the standard library are skipped by default.
+		{"remove-call default skips log", All()[len(All())-1],
+			`import ("log"; "log/slog"); func f(l *log.Logger, s *slog.Logger) { log.Printf("x"); log.Println(); log.Print(); l.Printf("x"); slog.Info("x"); slog.ErrorContext(nil, "x"); s.Debug("x"); s.Log(nil, 0, "x"); s.LogAttrs(nil, 0, "x") }`, nil},
+		{"remove-call default keeps fatal and others", All()[len(All())-1],
+			`import ("fmt"; "log"); func g() {}; func f(l *log.Logger) { log.Fatal("x"); l.Panicf("x"); log.SetFlags(0); fmt.Println("x"); g() }`,
+			[]string{`log.Fatal("x")→if false { log.Fatal("x") }`, `l.Panicf("x")→if false { l.Panicf("x") }`,
+				`log.SetFlags(0)→if false { log.SetFlags(0) }`, `fmt.Println("x")→if false { fmt.Println("x") }`, "g()→if false { g() }"}},
+		{"remove-call zero value keeps log", RemoveCall{}, `import "log"; func f() { log.Print() }`, []string{"log.Print()→if false { log.Print() }"}},
+		{"remove-call skip by full name", RemoveCall{Skip: regexp.MustCompile(`^\(\*p\.Ctx\)\.L$`)},
+			`type Ctx struct{}; func (*Ctx) L(string) {}; func (*Ctx) M() {}; type D struct{ ctx *Ctx }; func f(d D) { d.ctx.L("x"); d.ctx.M() }`,
+			[]string{"d.ctx.M()→if false { d.ctx.M() }"}},
+		{"remove-call skip by callee text", RemoveCall{Skip: regexp.MustCompile(`\.L$`)},
+			`type Ctx struct{}; func (Ctx) L() {}; func f(c Ctx, h func()) { c.L(); h() }`, []string{"h()→if false { h() }"}},
+		{"remove-call skip interface method", RemoveCall{Skip: regexp.MustCompile(`^\(p\.Logger\)\.L$`)},
+			`type Logger interface{ L() }; func f(l Logger) { l.L() }`, nil},
+		{"remove-call skip generic func", RemoveCall{Skip: regexp.MustCompile(`^p\.logf$`)},
+			`func logf[T any](T) {}; func f() { logf[int](1); logf("x") }`, nil},
 
+		// B26: results that no caller reads.
+		{"const-bool discarded result", ConstBool{},
+			`type m struct{}; func (m) g(x int) bool { if x > 0 { return true }; return false }; func f(v m) { v.g(1); defer v.g(2); go v.g(3) }`, nil},
+		{"const-bool result used once", ConstBool{},
+			`func g() bool { return true }; func f() bool { g(); return g() }`, []string{"true→false"}},
+		{"const-bool exported func", ConstBool{}, `func G() bool { return true }; func f() { G() }`, []string{"true→false"}},
+		{"const-bool never called", ConstBool{}, `func g() bool { return true }`, []string{"true→false"}},
+		{"const-bool func value", ConstBool{}, `func g() bool { return true }; func f() { g(); _ = g }`, []string{"true→false"}},
+		{"const-bool named in test", ConstBool{}, `func checkedByTest() bool { return true }; func f() { checkedByTest() }`, []string{"true→false"}},
+		{"const-bool interface method name", ConstBool{},
+			`type i interface{ g() bool }; type m struct{}; func (m) g() bool { return true }; func f(v m) { v.g() }`, []string{"true→false"}},
+		{"const-bool func lit in discarded", ConstBool{},
+			`func g() bool { h := func() bool { return true }; return h() }; func f() { g() }`, []string{"true→false"}},
+		{"const-bool not whole result", ConstBool{},
+			`func g(b bool) bool { return b && true }; func f() { g(false) }`, []string{"true→false", "false→true"}},
+		{"const-num discarded result", ConstNum{}, `func g() int { return (7) }; func f() { g() }`, nil},
+		{"return-zero discarded result", ReturnZero{}, `func g(x int) (int, error) { return x, nil }; func f() { g(1) }`, nil},
+		{"return-zero generic discarded", ReturnZero{}, `func g[T any](x T) T { return x }; func f() { g(1); g[string]("a") }`, nil},
 		{"return-zero", ReturnZero{}, `func f(x int, e error) (int, error) { return x, e }`, []string{"x→0", "e→nil"}},
 		{"return-zero already zero", ReturnZero{}, `func f() (int, string, bool, error) { return 0, "", false, nil }`, nil},
 		{"return-zero kinds", ReturnZero{}, `type S struct{}; func f(s S, p *S, str string, b bool) (S, *S, string, bool) { return s, p, str, b }`,

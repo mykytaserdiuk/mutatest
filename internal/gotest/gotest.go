@@ -75,6 +75,27 @@ func PackageTimes(evs []Event) map[string]time.Duration {
 	return out
 }
 
+// TestTimes returns the run time of every top-level test (no subtests)
+// per package, taken from its pass/fail/skip event.
+func TestTimes(evs []Event) map[string]map[string]time.Duration {
+	out := make(map[string]map[string]time.Duration)
+	for _, ev := range evs {
+		if ev.Test == "" || strings.Contains(ev.Test, "/") || ev.Package == "" {
+			continue
+		}
+		if ev.Action != "pass" && ev.Action != "fail" && ev.Action != "skip" {
+			continue
+		}
+		m := out[ev.Package]
+		if m == nil {
+			m = make(map[string]time.Duration)
+			out[ev.Package] = m
+		}
+		m[ev.Test] = time.Duration(ev.Elapsed * float64(time.Second))
+	}
+	return out
+}
+
 // TestsRan reports whether at least one test of any package actually ran
 // (see TestedPackages). A passing go test without one (-run matches
 // nothing, no test files, every test skipped, TestMain without m.Run)

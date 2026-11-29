@@ -30,6 +30,11 @@ func (Arith) Mutations(n ast.Node, c *Context) []Mutation {
 	if to == token.QUO && c.isZeroConst(be.Y) {
 		return nil
 	}
+	// x * 1 == x / 1 and x * -1 == x / -1 (also for the minimum integer):
+	// always equivalent (B26).
+	if (be.Op == token.MUL || be.Op == token.QUO) && c.isUnitConst(be.Y) {
+		return nil
+	}
 	return replaceOp(be, to)
 }
 
@@ -120,6 +125,23 @@ func isNumeric(t types.Type) bool {
 	}
 	b, ok := t.Underlying().(*types.Basic)
 	return ok && b.Info()&types.IsNumeric != 0
+}
+
+// isUnitConst reports whether e is a numeric constant equal to 1 or -1.
+func (c *Context) isUnitConst(e ast.Expr) bool {
+	if c.Info == nil {
+		return false
+	}
+	tv, ok := c.Info.Types[e]
+	if !ok || tv.Value == nil {
+		return false
+	}
+	switch tv.Value.Kind() {
+	case constant.Int, constant.Float:
+		one := constant.MakeInt64(1)
+		return constant.Compare(tv.Value, token.EQL, one) || constant.Compare(tv.Value, token.EQL, constant.UnaryOp(token.SUB, one, 0))
+	}
+	return false
 }
 
 // isZeroConst reports whether e is a numeric constant equal to zero.

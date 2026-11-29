@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ type options struct {
 	run, skip       string
 	tags            string
 	mutators        string
+	skipCalls       string
 	tests           string
 	timeoutFactor   float64
 	timeout         time.Duration
@@ -46,6 +48,7 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	fs.StringVar(&o.skip, "skip", "", "skip tests matching this regexp (like go test -skip)")
 	fs.StringVar(&o.tags, "tags", "", "comma-separated build tags")
 	fs.StringVar(&o.mutators, "mutators", "", "comma-separated mutator IDs (default: all of "+strings.Join(mutator.IDs(), ",")+")")
+	fs.StringVar(&o.skipCalls, "skip-calls", mutator.DefaultSkipCalls, "remove-call leaves calls alone whose function (e.g. log.Printf, (*example.com/m.Ctx).L) or callee text (e.g. d.ctx.L) matches this regexp; \"\": remove every call")
 	fs.StringVar(&o.tests, "tests", "", "the tests to run, comma-separated: directories (every test package below, like dir/...) or *_test.go files (only their Test functions), not both; mutates the module code these tests execute, in any package; replaces the package arguments")
 	fs.Float64Var(&o.timeoutFactor, "timeout-factor", 5, "automatic per-mutant timeout: this factor × test time of the affected packages (minimum 5s)")
 	fs.DurationVar(&o.timeout, "timeout", 0, "fixed per-mutant test timeout, e.g. 30s (replaces -timeout-factor)")
@@ -115,6 +118,9 @@ Flags must come before the arguments.
 	case o.threshold < 0 || o.threshold > 100:
 		return o, usageError(stderr, errors.New("-threshold must be between 0 and 100"))
 	}
+	if _, err := regexp.Compile(o.skipCalls); err != nil {
+		return o, usageError(stderr, fmt.Errorf("-skip-calls: %w", err))
+	}
 	return o, nil
 }
 
@@ -150,6 +156,7 @@ func (o options) config(stderr io.Writer) (pipeline.Config, error) {
 		Skip:          o.skip,
 		Tags:          o.tags,
 		Mutators:      splitList(o.mutators),
+		SkipCalls:     &o.skipCalls,
 		TimeoutFactor: o.timeoutFactor,
 		Timeout:       o.timeout,
 		BaseTimeout:   o.baselineTimeout,

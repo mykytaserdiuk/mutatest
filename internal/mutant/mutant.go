@@ -258,6 +258,14 @@ func generatePackage(res *discover.Result, pkg *discover.Package, opts Options) 
 		opts.warnf("type-checking %s: %v (mutations that need the missing type information are skipped)", pkg.ImportPath, typeErr)
 	}
 
+	// Results no caller reads (B26) need every file of the package and the
+	// names used by its in-package tests; if those cannot be read, the
+	// analysis is off and such results are mutated as before.
+	pkgFiles, testNames := files, inPackageTestNames(pkg)
+	if testNames == nil || len(unparsed) > 0 {
+		pkgFiles = nil
+	}
+
 	var out []Mutant
 	for i, f := range files {
 		if unparsed[f] || opts.skipFile(pkg, paths[i]) || ast.IsGenerated(f) {
@@ -282,7 +290,7 @@ func generatePackage(res *discover.Result, pkg *discover.Package, opts Options) 
 			cov:      opts.Coverage,
 			tested:   opts.Tested,
 		}
-		mc := &mutator.Context{Fset: fset, Src: srcs[i], Info: info, Pkg: tpkg}
+		mc := &mutator.Context{Fset: fset, Src: srcs[i], Info: info, Pkg: tpkg, Files: pkgFiles, TestNames: testNames}
 		dd := &dedup{src: srcs[i], seen: make(map[string]int)}
 		mutator.Walk(f, mc, opts.Mutators, func(mu mutator.Mutator, mt mutator.Mutation) {
 			m := fc.newMutant(mu.ID(), mt)
@@ -396,4 +404,28 @@ func Shorten(s string) string {
 	}
 	r := []rune(s)
 	return string(r[:maxSnippet-1]) + "…"
+}
+
+// inPackageTestNames returns the identifiers used in the *_test.go files of
+// pkg's directory that belong to package pkg itself (not pkg_test), which
+// may call unexported functions and check their results. Build constraints
+// are ignored (more names only means fewer skipped mutants). It returns nil
+// if a test file cannot be read or parsed.
+func inPackageTestNames(pkg *discover.Package) map[string]bool {
+	paths, err := filepath.Glob(filepath.Join(pkg.Dir, "*_test.go"))
+	if err != nil {
+		return nil
+	}
+	fset := token.NewFileSet()
+	var files []*ast.File
+	for _, p := range paths {
+		f, err := parser.ParseFile(fset, p, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return nil
+		}
+		if f.Name.Name == pkg.Name {
+			files = append(files, f)
+		}
+	}
+	return mutator.TestNames(files)
 }

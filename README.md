@@ -92,8 +92,9 @@ Flags must come **before** the arguments.
 | `-skip regexp` | | skip matching tests |
 | `-tags list` | | build tags for `go list` / `go test` |
 | `-mutators list` | all | comma-separated mutator IDs, see below |
+| `-skip-calls regexp` | standard-library logging | `remove-call` leaves a call alone if the called function's full name (`log.Printf`, `(*log/slog.Logger).Info`, `(*example.com/m/ctx.Ctx).L`) or the callee text (`d.ctx.L`) matches; the value **replaces** the default, so to also skip a project logger append it to the default printed by `mutatest -h`, e.g. `-skip-calls '<default>|\.L$'`; `-skip-calls ''` removes every call |
 | `-tests list` | | the tests to run instead of positional arguments: directories (all test packages below) or `*_test.go` files, comma-separated; see [above](#choosing-tests-with--tests) |
-| `-timeout-factor F` | `5` | automatic per-mutant timeout = F × test time of the affected packages (minimum 5s) |
+| `-timeout-factor F` | `5` | automatic per-mutant timeout = F × baseline time of the tests that run for the mutant (minimum 5s) |
 | `-timeout d` | | fixed per-mutant test timeout, e.g. `30s` (replaces `-timeout-factor`) |
 | `-baseline-timeout d` | `10m` | timeout for the baseline run |
 | `-per-test` | `true` | record the coverage of every single test first and run each mutant only with the tests that execute it; `-per-test=false`: all tests of the affected packages |
@@ -137,9 +138,14 @@ Exit codes: `0` success, `1` error (e.g. failing baseline), `2` bad usage,
 
 A mutant can make a test loop forever, so every mutant run is limited:
 
-- **automatic** (default): `-timeout-factor` × the pure test time of the
-  affected packages, measured in the baseline (without build time), at
-  least 5s;
+- **automatic** (default): `-timeout-factor` × the baseline time (without
+  build time) of the tests that run for this mutant, at least 5s. With
+  `-per-test` (default) these are only the tests that execute the mutated
+  line: their own times plus the package's time outside tests (`TestMain`,
+  `init`), never more than the whole package. Without per-test data it is
+  the test time of the affected packages. If a mutant may still wait more
+  than 5 minutes before it times out, mutatest prints a note suggesting a
+  fixed `-timeout`;
 - **fixed**: `-timeout 30s` for every mutant.
 
 The value is passed to `go test -timeout`, so Go stops the test binary and
@@ -226,18 +232,25 @@ Ignored mutants are reported as `SKIPPED`.
 
 | ID | Change | Example | Not applied to |
 |---|---|---|---|
-| `arith` | `+`↔`-`, `*`↔`/`, `%`→`*` | `a + b` → `a - b` | non-numeric operands (string `+`), `x * 0` (would become `x / 0`) |
+| `arith` | `+`↔`-`, `*`↔`/`, `%`→`*` | `a + b` → `a - b` | non-numeric operands (string `+`), `x * 0` (would become `x / 0`), `x * 1`, `x * -1`, `x / 1`, `x / -1` (always equivalent) |
 | `relational` | `<`↔`<=`, `>`↔`>=` | `age >= 18` → `age > 18` | — |
 | `equality` | `==`↔`!=` | `x == 0` → `x != 0` | — |
 | `logical` | `&&`↔`\|\|` | `a && b` → `a \|\| b` | — |
-| `const-bool` | `true`↔`false` | `return true` → `return false` | a local variable that shadows `true`/`false`, operands of `==` / `!=` (that is `equality`) |
-| `const-num` | `0`→`1`, `n`→`0`, `n`→`n+1` (floats: `x`→`0`) | `qty > 10` → `qty > 11` | `const` declarations, array lengths, `case` values, composite-literal keys, `/ 0` |
+| `const-bool` | `true`↔`false` | `return true` → `return false` | a local variable that shadows `true`/`false`, operands of `==` / `!=` (that is `equality`), results nobody reads (see below) |
+| `const-num` | `0`→`1`, `n`→`0`, `n`→`n+1` (floats: `x`→`0`) | `qty > 10` → `qty > 11` | `const` declarations, array lengths, `case` values, composite-literal keys, `/ 0`, results nobody reads (see below) |
 | `negate-cond` | negate `if` / `for` conditions | `if a > 0` → `if !(a > 0)` | constant conditions (`for true`), `==` / `!=` conditions, also negated (that is `equality`) |
 | `if-err` | disable `if err != nil { … }` | `err != nil` → `false && (err != nil)` | blocks with `else`, non-error types |
 | `incdec` | `++`↔`--` | `i++` → `i--` | — |
 | `assign-op` | `+=`↔`-=`, `*=`↔`/=` | `s += n` → `s -= n` | string `+=`, `x *= 0` |
-| `return-zero` | each returned value → zero value | `return x, err` → `return 0, err` | values already zero, the last use of a local variable, types from other packages that need a name, zero values whose name is shadowed by a local (`token := …; return token` with result type `token`) |
-| `remove-call` | disable a call statement | `log.Reset()` → `if false { log.Reset() }` | `panic(…)` |
+| `return-zero` | each returned value → zero value | `return x, err` → `return 0, err` | values already zero, the last use of a local variable, types from other packages that need a name, zero values whose name is shadowed by a local (`token := …; return token` with result type `token`), results nobody reads (see below) |
+| `remove-call` | disable a call statement | `cache.Reset()` → `if false { cache.Reset() }` | `panic(…)`, logging calls of `log` / `log/slog` (`Print*`, `Debug*`, `Info*`, `Warn*`, `Error*`, `Log*`; not `Fatal*` / `Panic*`) and whatever `-skip-calls` matches |
+
+**Results nobody reads:** `const-bool`, `const-num` and `return-zero` do not
+change a whole returned value of an unexported function that is only ever
+called as a statement (`f()`, `go f()`, `defer f()`) — no test can see
+that value. A function used as a value, named in an in-package
+`*_test.go` file, or a method whose name an interface of the package
+declares is still mutated.
 
 Rules that keep every mutant compilable:
 
@@ -260,8 +273,7 @@ in the report even without `-v` (please report them).
 
 ### Planned
 
-Not implemented yet; see [TODO.md](TODO.md) (v0.4, item 8) and the roadmap in
-[IDEA.md](IDEA.md) §9.
+Not implemented yet; see [TODO.md](TODO.md) (v0.4, item 8).
 
 | ID | Change | Example |
 |---|---|---|
@@ -359,7 +371,8 @@ counts per status are `summary.killed`, …, `summary.skipped` and
 - Tested on macOS; on non-Unix systems a timeout kills only the `go`
   process, not the test binaries it started.
 
-See [IDEA.md](IDEA.md) for the design and roadmap.
+See [IDEA.md](IDEA.md) for the design, [DECISIONS.md](DECISIONS.md) for the
+decisions behind it and [TODO.md](TODO.md) for the roadmap.
 
 ## Development
 

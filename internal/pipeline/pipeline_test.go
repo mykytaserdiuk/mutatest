@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"mutatest/internal/coverage"
+	"mutatest/internal/gotest"
 	"mutatest/internal/report"
 	"mutatest/internal/runner"
 	"mutatest/internal/testlog"
@@ -36,19 +37,63 @@ func TestTimeoutPolicy(t *testing.T) {
 		{[]string{"unknown"}, 5 * time.Second, 21 * time.Second},
 	}
 	for _, tt := range tests {
-		if got := auto.limit(tt.pkgs); got.Test != tt.test || got.Kill != tt.kill {
+		if got := auto.limit(tt.pkgs, nil); got.Test != tt.test || got.Kill != tt.kill {
 			t.Errorf("auto limit(%v) = %+v, want test %v kill %v", tt.pkgs, got, tt.test, tt.kill)
 		}
 	}
 
 	fixed := newTimeoutPolicy(Config{Timeout: 2 * time.Second}, base)
-	if got := fixed.limit([]string{"a"}); got.Test != 2*time.Second || got.Kill != 18*time.Second {
+	if got := fixed.limit([]string{"a"}, []string{"TestA1"}); got.Test != 2*time.Second || got.Kill != 18*time.Second {
 		t.Errorf("fixed limit = %+v", got)
 	}
 
 	fast := newTimeoutPolicy(Config{}, &coverage.Baseline{Duration: time.Second, PackageTimes: map[string]time.Duration{"a": time.Second}})
-	if got := fast.limit([]string{"a"}); got.Kill-got.Test != minBuildAllowance {
+	if got := fast.limit([]string{"a"}, nil); got.Kill-got.Test != minBuildAllowance {
 		t.Errorf("build allowance = %v, want minimum %v", got.Kill-got.Test, minBuildAllowance)
+	}
+}
+
+// B27: with per-test selection the automatic limit is based on the
+// selected tests only, not on the whole package.
+func TestTimeoutPolicyPerTest(t *testing.T) {
+	ev := func(pkg, test string, sec float64) gotest.Event {
+		return gotest.Event{Action: "pass", Package: pkg, Test: test, Elapsed: sec}
+	}
+	base := &coverage.Baseline{
+		Duration:     500 * time.Second,
+		PackageTimes: map[string]time.Duration{"slow": 430 * time.Second, "par": 10 * time.Second},
+		Events: []gotest.Event{
+			ev("slow", "TestFast", 2), ev("slow", "TestSlow", 420), ev("slow", "TestSlow/sub", 400),
+			ev("par", "TestP1", 9), ev("par", "TestP2", 9), // parallel: sum > package time
+		},
+	}
+	p := newTimeoutPolicy(Config{TimeoutFactor: 5}, base)
+	tests := []struct {
+		name  string
+		pkgs  []string
+		tests []string
+		want  time.Duration
+	}{
+		{"all tests", []string{"slow"}, nil, 5 * 430 * time.Second},
+		{"fast test plus overhead", []string{"slow"}, []string{"TestFast"}, 5 * (8 + 2) * time.Second}, // overhead 430-422
+		{"slow test", []string{"slow"}, []string{"TestSlow"}, 5 * (8 + 420) * time.Second},
+		{"both", []string{"slow"}, []string{"TestFast", "TestSlow"}, 5 * 430 * time.Second},
+		{"unknown test", []string{"slow"}, []string{"TestNope"}, 5 * 8 * time.Second},
+		{"parallel capped at package", []string{"par"}, []string{"TestP1", "TestP2"}, 5 * 10 * time.Second},
+		{"parallel one", []string{"par"}, []string{"TestP1"}, 5 * 9 * time.Second},
+		{"package without test times", []string{"other"}, []string{"TestX"}, minTestTimeout},
+		{"minimum", []string{"par"}, []string{"TestNope"}, minTestTimeout},
+	}
+	for _, tt := range tests {
+		if got := p.limit(tt.pkgs, tt.tests).Test; got != tt.want {
+			t.Errorf("%s: limit = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+	if got := p.slowest([][]string{{"par"}, {"slow"}}); got != 5*430*time.Second {
+		t.Errorf("slowest = %v", got)
+	}
+	if got := newTimeoutPolicy(Config{Timeout: time.Minute}, base).slowest([][]string{{"slow"}}); got != 0 {
+		t.Errorf("slowest with fixed timeout = %v", got)
 	}
 }
 

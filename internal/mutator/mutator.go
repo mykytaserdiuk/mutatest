@@ -27,6 +27,12 @@ type Context struct {
 	Info *types.Info    // may be incomplete if the package has type errors
 	Pkg  *types.Package // the package being mutated; may be nil
 
+	// Files are all parsed files of the package (with Info), TestNames the
+	// identifiers of its in-package test files (see TestNames). Both are
+	// optional; without Files no result counts as discarded.
+	Files     []*ast.File
+	TestNames map[string]bool
+
 	// Stack holds the ancestors of the current node, outermost first.
 	Stack []ast.Node
 
@@ -34,6 +40,7 @@ type Context struct {
 	uses       map[any]int
 	alias      map[types.Object]types.Object
 	dotImports map[*types.Package]*ast.ImportSpec
+	discarded  map[*types.Func]bool // see discardedFuncs
 }
 
 // Text returns the source text of n.
@@ -80,7 +87,7 @@ func Walk(f *ast.File, c *Context, ms []Mutator, emit func(Mutator, Mutation)) {
 func All() []Mutator {
 	return []Mutator{
 		Arith{}, Relational{}, Equality{}, Logical{}, ConstBool{},
-		ConstNum{}, NegateCond{}, IfErr{}, IncDec{}, AssignOp{}, ReturnZero{}, RemoveCall{},
+		ConstNum{}, NegateCond{}, IfErr{}, IncDec{}, AssignOp{}, ReturnZero{}, RemoveCall{Skip: defaultSkipCalls},
 	}
 }
 

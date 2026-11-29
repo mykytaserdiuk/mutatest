@@ -24,6 +24,9 @@ func (ReturnZero) Mutations(n ast.Node, c *Context) []Mutation {
 	if sig == nil || sig.Results().Len() != len(ret.Results) {
 		return nil // e.g. `return f()` with a multi-value call
 	}
+	if c.inDiscardedFunc(len(c.Stack) - 1) {
+		return nil // no caller reads these results (B26)
+	}
 	var out []Mutation
 	for i, res := range ret.Results {
 		// Dropping the last use of a local variable would not compile

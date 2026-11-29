@@ -18,7 +18,7 @@ modes — they apply here too. This file only states what differs.
 ```
 orchestrator: preflight (clean tree, branch loop-<ID>-round-<N>, run dir)
   │ brief (German)
-  ├─▶ feature-implementer (opus)   code + tests + README/IDEA + item marked
+  ├─▶ feature-implementer (opus)   code + tests + README/IDEA/DECISIONS + item marked
   │      report ──▶ run dir         "IMPLEMENTED (unverified)"; STATUS must
   │ snapshot S1                     be IMPLEMENTED to go on
   ├─▶ feature-reviewer    (opus)   read-only; gets item ID + diff pointer,
@@ -122,7 +122,7 @@ agent file's body pasted into the brief.
 ## Postflight
 
 1. `loop.sh gate` yourself — never trust "tests green" from a report.
-2. `git status`: only the item's files + TODO.md/README.md/IDEA.md.
+2. `git status`: only the item's files + TODO.md/README.md/IDEA.md/DECISIONS.md.
    Check `git diff TODO.md`: only the item, the Done row and the new
    B-entries changed.
 3. `loop.sh usage <transcripts>` → append to the run dir.
@@ -168,7 +168,7 @@ Title: `loop <ID>: <verdict> after N round(s)`. Headings in this order:
    "not measured".
 4. **Acceptance criteria** — each criterion with its result and evidence.
 5. **New bugs found** — every new B-number the recorder filed, with title
-   and one line why; "none" if none. Decisions taken (IDEA.md §10).
+   and one line why; "none" if none. Decisions taken (DECISIONS.md).
 6. **What changed** — behaviour, files, docs (README/IDEA/TODO).
 7. **Checks** — own gate, broad runs with numbers, reviewer snapshot.
 8. **Open / for review** — untested cases, risks, tooling commits on the
@@ -182,7 +182,7 @@ merge yourself." (`finish` appends the Claude Code line.)
 | Failure mode | Safeguard |
 |---|---|
 | Item too large for one round (scope creep, half a feature) | implementer stops with BRAUCHT ENTSCHEIDUNG and proposes a split; owner decides |
-| Open design question decided silently | implementer records it in IDEA.md "Decisions"; reviewer checks docs vs behaviour |
+| Open design question decided silently | implementer records it in DECISIONS.md; reviewer checks docs vs behaviour |
 | Reviewer only re-runs the implementer's acceptance list | reviewer must test own edge cases and flag weak acceptance criteria |
 | Doubts get lost because the item is "accepted" | every finding, also suspected, becomes its own B-entry |
 | Recorder renumbers items or touches other entries | IDs stay stable; orchestrator checks `git diff TODO.md` |
