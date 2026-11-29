@@ -96,7 +96,7 @@ func Run(ctx context.Context, cfg Config, overlayPath string, pkgs []string, lim
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
-	setProcessGroup(cmd) // kill test binaries together with go test
+	SetProcessGroup(cmd) // kill test binaries together with go test
 	cmd.WaitDelay = 5 * time.Second
 
 	start := time.Now()

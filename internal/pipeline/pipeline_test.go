@@ -184,25 +184,28 @@ func TestIntegration(t *testing.T) { t.Skip("needs a database") }
 		{run: "TestNothing$", want: runner.Survived},
 	}
 	for _, tt := range tests {
-		t.Run(tt.run, func(t *testing.T) {
-			var logs []string
-			entries, err := Run(context.Background(), Config{
-				Dir:      dir,
-				Run:      tt.run,
-				Mutators: []string{"arith"},
-				Logf:     func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
+		for _, perTest := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/per-test=%v", tt.run, perTest), func(t *testing.T) {
+				var logs []string
+				entries, err := Run(context.Background(), Config{
+					Dir:      dir,
+					Run:      tt.run,
+					Mutators: []string{"arith"},
+					PerTest:  perTest,
+					Logf:     func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(entries) != 1 || entries[0].Status != tt.want {
+					t.Fatalf("entries = %+v, want one %v", entries, tt.want)
+				}
+				warned := strings.Contains(strings.Join(logs, "\n"), "baseline ran no test")
+				if warned != tt.wantWarning {
+					t.Errorf("baseline warning = %v, want %v; logs:\n%s", warned, tt.wantWarning, strings.Join(logs, "\n"))
+				}
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(entries) != 1 || entries[0].Status != tt.want {
-				t.Fatalf("entries = %+v, want one %v", entries, tt.want)
-			}
-			warned := strings.Contains(strings.Join(logs, "\n"), "baseline ran no test")
-			if warned != tt.wantWarning {
-				t.Errorf("baseline warning = %v, want %v; logs:\n%s", warned, tt.wantWarning, strings.Join(logs, "\n"))
-			}
-		})
+		}
 	}
 }
 
@@ -271,29 +274,169 @@ func TestC(t *testing.T) { _ = V }
 		{run: "", want: map[string]runner.Status{"x * 3": runner.Survived, "x + 1": runner.Survived}},
 	}
 	for _, tt := range tests {
-		t.Run("run="+tt.run, func(t *testing.T) {
-			var logs []string
-			entries, err := Run(context.Background(), Config{
-				Dir:      dir,
-				Run:      tt.run,
-				Mutators: []string{"arith"},
-				Logf:     func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
+		for _, perTest := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/per-test=%v", "run="+tt.run, perTest), func(t *testing.T) {
+				var logs []string
+				entries, err := Run(context.Background(), Config{
+					Dir:      dir,
+					Run:      tt.run,
+					Mutators: []string{"arith"},
+					PerTest:  perTest,
+					Logf:     func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := make(map[string]runner.Status)
+				for _, e := range entries {
+					got[e.Mutant.Before] = e.Status
+				}
+				if !maps.Equal(got, tt.want) {
+					t.Errorf("statuses = %v, want %v", got, tt.want)
+				}
+				warned := strings.Contains(strings.Join(logs, "\n"), "no test ran in multi/c")
+				if warned != tt.wantWarning {
+					t.Errorf("package warning = %v, want %v; logs:\n%s", warned, tt.wantWarning, strings.Join(logs, "\n"))
+				}
 			})
-			if err != nil {
-				t.Fatal(err)
+		}
+	}
+}
+
+// TestPerTest checks the per-test selection: each mutant runs only with the
+// tests whose own coverage reaches it, a package whose test fails when run
+// alone falls back to all its tests, and the statuses are the same as
+// without the selection.
+func TestPerTest(t *testing.T) {
+	if testing.Short() {
+		t.Skip("end-to-end test runs go test once per mutant")
+	}
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod": "module pt\n\ngo 1.22\n",
+		"lib/lib.go": `package lib
+
+func Double(x int) int { return x * 2 }
+
+func Inc(x int) int { return x + 1 }
+`,
+		"lib/lib_test.go": `package lib
+
+import "testing"
+
+func TestDouble(t *testing.T) {
+	if Double(2) != 4 {
+		t.Fatal("Double")
+	}
+}
+
+func TestInc(t *testing.T) { _ = Inc(1) }
+
+func TestTable(t *testing.T) {
+	t.Run("one", func(t *testing.T) {
+		if Double(3) != 6 {
+			t.Fatal("Double")
+		}
+	})
+}
+`,
+		"dep/dep.go": `package dep
+
+var n int
+
+func Next() int { n++; return n }
+`,
+		"dep/dep_test.go": `package dep
+
+import "testing"
+
+func TestFirst(t *testing.T) {
+	if Next() != 1 {
+		t.Fatal("first")
+	}
+}
+
+// TestSecond depends on TestFirst: it fails when run alone.
+func TestSecond(t *testing.T) {
+	if Next() != 2 {
+		t.Fatal("second")
+	}
+}
+`,
+	}
+	for name, src := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := hashTree(t, dir)
+
+	tests := []struct {
+		run       string
+		wantTests map[string]string // mutant Before -> tests: line of _mutant.txt
+	}{
+		{run: "", wantTests: map[string]string{
+			"x * 2": "TestDouble TestTable",
+			"x + 1": "TestInc",
+			"n++":   "all (no per-test selection)", // dep falls back
+		}},
+		// A subtest pattern: only TestTable runs at all.
+		{run: "TestTable/one", wantTests: map[string]string{"x * 2": "TestTable"}},
+		{run: "TestDouble|TestInc", wantTests: map[string]string{"x * 2": "TestDouble", "x + 1": "TestInc"}},
+	}
+	for _, tt := range tests {
+		t.Run("run="+tt.run, func(t *testing.T) {
+			statuses := make(map[bool]map[string]runner.Status)
+			for _, perTest := range []bool{false, true} {
+				var logs []string
+				logDir := filepath.Join(t.TempDir(), "logs")
+				entries, err := Run(context.Background(), Config{
+					Dir:      dir,
+					Run:      tt.run,
+					Mutators: []string{"arith", "incdec"},
+					PerTest:  perTest,
+					LogDir:   logDir,
+					Logf:     func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := make(map[string]runner.Status)
+				for _, e := range entries {
+					got[e.Mutant.Before] = e.Status
+					info, err := os.ReadFile(filepath.Join(e.LogDir, "_mutant.txt"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					want := "all (no per-test selection)"
+					if perTest {
+						want = tt.wantTests[e.Mutant.Before]
+					}
+					if line := "tests:    " + want + "\n"; !strings.Contains(string(info), line) {
+						t.Errorf("per-test %v, mutant %q: _mutant.txt lacks %q:\n%s", perTest, e.Mutant.Before, line, info)
+					}
+				}
+				statuses[perTest] = got
+				joined := strings.Join(logs, "\n")
+				warned := strings.Contains(joined, "no per-test coverage for pt/dep")
+				if wantWarn := perTest && tt.run == ""; warned != wantWarn {
+					t.Errorf("per-test %v: dep warning = %v, want %v; logs:\n%s", perTest, warned, wantWarn, joined)
+				}
 			}
-			got := make(map[string]runner.Status)
-			for _, e := range entries {
-				got[e.Mutant.Before] = e.Status
+			if len(statuses[true]) != len(tt.wantTests) {
+				t.Errorf("mutants = %v, want %d", statuses[true], len(tt.wantTests))
 			}
-			if !maps.Equal(got, tt.want) {
-				t.Errorf("statuses = %v, want %v", got, tt.want)
-			}
-			warned := strings.Contains(strings.Join(logs, "\n"), "no test ran in multi/c")
-			if warned != tt.wantWarning {
-				t.Errorf("package warning = %v, want %v; logs:\n%s", warned, tt.wantWarning, strings.Join(logs, "\n"))
+			if !maps.Equal(statuses[false], statuses[true]) {
+				t.Errorf("statuses with per-test selection %v, without %v", statuses[true], statuses[false])
 			}
 		})
+	}
+	if after := hashTree(t, dir); !maps.Equal(before, after) {
+		t.Error("source files were modified")
 	}
 }
 
@@ -319,6 +462,7 @@ func TestRun(t *testing.T) {
 		Dir:      dir,
 		Mutators: []string{"arith", "relational", "equality", "logical", "const-bool"},
 		Workers:  1,
+		PerTest:  true, // the expected statuses are the same with and without the selection
 	})
 	if err != nil {
 		t.Fatal(err)

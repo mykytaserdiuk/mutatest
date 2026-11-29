@@ -59,6 +59,7 @@ Flags must come **before** the arguments.
 | `-timeout-factor F` | `5` | automatic per-mutant timeout = F × test time of the affected packages (minimum 5s) |
 | `-timeout d` | | fixed per-mutant test timeout, e.g. `30s` (replaces `-timeout-factor`) |
 | `-baseline-timeout d` | `10m` | timeout for the baseline run |
+| `-per-test` | `true` | record the coverage of every single test first and run each mutant only with the tests that execute it; `-per-test=false`: all tests of the affected packages |
 | `-uncovered` | | also list mutants in code the selected tests never execute (`NOT_COVERED`, never run) |
 | `-test-output` | | print test output (of a failing baseline) to the console; hidden by default |
 | `-log-out dir` | | write the output of every test run to `dir`, one file per test |
@@ -165,10 +166,21 @@ Ignored mutants are reported as `SKIPPED`.
    touched.
    `go/types` makes sure a mutant still compiles, e.g. `+` on strings is left
    alone.
-4. **Run** — for each mutant, a mutated copy of the file and an
+4. **Per-test coverage** (`-per-test`, on by default) — each affected test
+   package is built once as a test binary with coverage, and every
+   top-level test runs alone to record which code it executes. Not done for
+   `-dry-run`.
+5. **Run** — for each mutant, a mutated copy of the file and an
    `overlay.json` are written to a temp directory, then
-   `go test -overlay=overlay.json` runs the tests of the affected packages.
-5. **Report** — every mutant gets a status, and the mutation score is
+   `go test -overlay=overlay.json` runs the tests of the affected packages —
+   only the tests whose own coverage reaches the mutant (the others are
+   added to `-skip`), and only the packages that have such a test. If a
+   test fails or hangs when run alone (it depends on another test), its
+   package gets no per-test data and its mutants run all tests, as with
+   `-per-test=false` (a warning names the package); so does a mutant that
+   no single test reaches (e.g. code run only from `init` of a binary
+   without tests). With `-log-out`, `_mutant.txt` lists the selected tests.
+6. **Report** — every mutant gets a status, and the mutation score is
    computed.
 
 ## Mutators

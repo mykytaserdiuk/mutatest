@@ -80,6 +80,25 @@ func TestParseFlagsV03(t *testing.T) {
 	}
 }
 
+func TestPerTestFlag(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{nil, true},
+		{[]string{"-per-test=false"}, false},
+		{[]string{"-per-test"}, true},
+	} {
+		o, err := parseFlags(tc.args, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg, err := o.config(io.Discard); err != nil || cfg.PerTest != tc.want {
+			t.Errorf("%v: Config.PerTest = %v, err %v; want %v", tc.args, cfg.PerTest, err, tc.want)
+		}
+	}
+}
+
 func TestUncoveredFlag(t *testing.T) {
 	o, err := parseFlags([]string{"-uncovered"}, io.Discard)
 	if err != nil {

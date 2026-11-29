@@ -116,8 +116,10 @@ and never run (`internal/mutant/ignore.go`).
 ### 3.2 Which tests/packages run per mutant?
 
 Only test packages that (transitively) import the package of the mutated file
-(from the `go list -deps -test` graph). Finer-grained (later): only tests that
-hit the mutated line according to per-test coverage.
+(from the `go list -deps -test` graph). With per-test coverage (`-per-test`,
+default on, v0.4) only the top-level tests whose own coverage contains the
+mutant run, and only in the packages that have such a test; see
+"Per-test coverage" in §10.
 
 ## 4. Mutators (mutation operators)
 
@@ -199,6 +201,7 @@ mutatest [flags] [packages | directories | *_test.go files]
   -timeout d          fixed per-mutant test timeout (replaces -timeout-factor)
   -baseline-timeout d timeout of the baseline run (default 10m)
   -uncovered          also list mutants in unexecuted code (NOT_COVERED, never run)
+  -per-test           run each mutant only with the tests that execute it (default true)
   -test-output        print a failing baseline's test output (hidden by default)
   -log-out dir        write every test log to dir, one file per test
   -json file          write a JSON report ("-": JSON to stdout)
@@ -237,7 +240,7 @@ cmd/mutatest/         main only: calls cli.Main
 internal/cli/         flag parsing, signal handling, output
 internal/pipeline/    orchestration: discover → baseline → generate → run (List / Run)
 internal/discover/    run go list -json, build package/file graph, pick the main module
-internal/coverage/    baseline run, parse coverprofile (own parser, no dependency)
+internal/coverage/    baseline run, per-test coverage (test binaries), parse coverprofile (own parser)
 internal/mutator/     Mutator interface + one file per mutator family
 internal/mutant/      generate mutants (AST + types), apply byte patch, IDs
 internal/overlay/     temp directory, write mutated file + overlay.json, cleanup
@@ -336,7 +339,8 @@ type Entry struct {
 
 **v0.4+**
 - `-diff <ref>`: only changed lines (CI/PR mode).
-- Per-test coverage → run only the relevant tests per mutant.
+- Per-test coverage → run only the relevant tests per mutant (implemented,
+  `-per-test`, see §10).
 - Incremental mode: cache results (hash of file + tests).
 - HTML report, config file (preferably `.mutatest.json`, TODO.md v0.4 #7).
 - Remaining mutators: `unary`, `bitwise`, `const-string`, `branch`
@@ -471,6 +475,46 @@ type Entry struct {
   - The baseline warning when no test ran at all does not promise
     `NO_TESTS`: if no coverage is written (`TestMain` exits without
     `m.Run`), the mutants are `NOT_COVERED`.
+- **Per-test coverage (v0.4, TODO.md v0.4 #1):** before the mutants run,
+  every test package that a runnable mutant affects (and that ran a test in
+  the baseline) is built once with `go test -c -covermode=set
+  -coverpkg=<module>/...`; `<bin> -test.list` names its top-level tests,
+  examples and fuzz targets (benchmarks dropped), and each runs alone via
+  `go tool test2json` (path resolved once with `go tool -n`, output parsed
+  by `internal/gotest`) with `-test.count=1 -test.timeout=<baseline
+  timeout> -test.coverprofile`, in the package directory, in parallel with
+  `-workers`, in its own process group (`runner.SetProcessGroup`).
+  `coverage.PerTest.Select` then picks, per mutant, the tests whose profile
+  covers the mutant's position.
+  - *Selection through `-skip`, not `-run` (decision):* the user's `-run`
+    and `-skip` stay unchanged; every listed test that is not selected is
+    appended to `-skip` as a top-level alternative `userSkip|^(A|B)$`.
+    Rewriting `-run` would require intersecting two regexps per level
+    (`TestA/sub`, top-level `|` alternation); go test's matcher already
+    treats a top-level `|` as an alternation of whole patterns, so the
+    `-skip` extension keeps any user pattern intact. The same rule selects
+    the single test of a per-test run. With a `-run` without `/`, the list
+    is narrowed with `-test.list <run>` (same top-level semantics).
+  - *Fallback to all tests (decision):* a package whose test binary does
+    not build, cannot list, or has a test that fails or hangs alone (order
+    dependence) gets no per-test data (warning); a mutant affecting it runs
+    all tests of all its packages as before. The same holds when no single
+    test covers a covered mutant (e.g. code run only from `init` of a binary
+    whose tests are all filtered out) — this keeps `NO_TESTS`/`KILLED`
+    by an `init` panic exactly as without the selection.
+  - *Package set:* affected packages with a covering test are run;
+    packages in which no test ran are kept (their `init` can still fail
+    the run); packages whose tests all miss the mutant are dropped. A test
+    name selected in one package also runs in another package with a test
+    of the same name (harmless over-selection).
+  - *Default on, opt-out `-per-test=false` (decision):* the item is the main
+    speed-up; the baseline cost is one `go test -c` per package plus one
+    process per test, but no relink per test. Not run for `-dry-run`
+    (`List`). No caching yet (TODO.md v0.4 #3). The automatic timeout still
+    uses the whole package's baseline test time (conservative). Known
+    limit: a test that passes alone but fails when combined with another
+    selected test (shared state) can make the mutant run fail; it is then
+    `KILLED`, as a flaky suite would be today.
 - **Process groups (Unix):** `go test` runs with `Setpgid`; on timeout the
   whole group is killed. Other OSes only kill the `go` process.
 

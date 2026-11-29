@@ -511,6 +511,19 @@ B-numbers are never reused, so references elsewhere stay valid.
   run with `-run '^$'`) and treat blocks covered only by that run as not
   tested.
 
+### B17. `TestResolveTargets` fails with a `TMPDIR` containing `//`, so the gate is red
+- **Found by:** review of v0.4-1, 2026-11-29, separate agent.
+- **Problem:** `internal/cli` `TestResolveTargets` expects the path built
+  from `TMPDIR` verbatim (with `//`), while `resolveTargets` normalises it.
+- **Evidence:** `loop.sh gate` fails in `internal/cli` `TestResolveTargets`
+  (the gate's `TMPDIR` contains `//`); everything else green. Same failure
+  on a HEAD copy with the gate's `TMPDIR`; the item's code passes with a
+  clean `TMPDIR`.
+- **Consequence:** the gate cannot report green, independent of the change
+  under review; every loop round is affected.
+- **Fix idea:** in the test, compare with `filepath.Clean` / `filepath.EvalSymlinks`
+  of the expected path.
+
 ---
 
 ## v0.4 — planned
@@ -524,7 +537,7 @@ reviewer decides: accepted → the item is deleted here and listed under
 not accepted → `— NOT ACCEPTED` with a Verification bullet and another
 round.
 
-### 1. Per-test coverage: run only the tests that reach a mutant
+### 1. Per-test coverage: run only the tests that reach a mutant — NOT ACCEPTED
 - **Change:** record coverage per test (one baseline run per test, or
   `-coverprofile` per `-run ^TestX$`), store which tests cover which
   blocks, and run each mutant with `-run` limited to those tests.
@@ -533,6 +546,116 @@ round.
   the mutated line.
 - **Notes:** the baseline gets slower (N runs), so cache it (see 3). A
   mutant without covering tests is `NOT_COVERED` as today.
+- **Acceptance:**
+  1. `go run ./cmd/mutatest -v testdata/calc/calc_test.go` and the same for
+     `testdata/inventory`: per-mutant statuses (JSON `id`/`status`) and the
+     summary are identical to HEAD (22 mutants 16/5/1, 77.3 %; 18 mutants
+     10/6/0, 2 skipped, 62.5 %).
+  2. `-dry-run` output on both examples is byte-identical to HEAD (no
+     per-test runs for `-dry-run`).
+  3. With `-log-out`, every mutant's `_mutant.txt` has a `tests:` line
+     naming only the tests whose own coverage reaches it (inventory:
+     `qty > 10` → `TestDiscount`; `s.items == 0` → `TestAddTake TestTakeEmpty`).
+  4. A test that fails alone (order-dependent) → warning `no per-test
+     coverage for <pkg>`, its mutants run all tests (`tests: all (no
+     per-test selection)`), statuses unchanged.
+  5. `-per-test=false` restores the old run (all tests of all affected
+     packages); `NO_TESTS` cases (B5: `-run` without match, `t.Skip`,
+     init-only package) give the same statuses with and without it.
+  6. User `-run` (also subtest patterns like `TestTable/one`) and `-skip`
+     keep their meaning (selection is appended to `-skip`).
+- **Done (round 1):** new `internal/coverage/pertest.go`: `RunPerTest`
+  (`go test -c -covermode=set -coverpkg` per package, `-test.list`, each
+  test alone via `go tool test2json` with `-test.count=1 -test.timeout`,
+  coverprofile per test, parallel with `-workers`, own process group),
+  `PerTest.Select` (covering tests, package set, fallback), `SkipTests`.
+  `runner.setProcessGroup` exported as `SetProcessGroup`.
+  `pipeline`: `Config.PerTest`, `session.perTestCoverage` (only packages
+  affected by runnable mutants; packages without a running test kept),
+  per-mutant `-skip`/package selection in `session.test`, `tests:` line in
+  `_mutant.txt`. CLI flag `-per-test` (default true). Tests:
+  `TestSkipTests`, `TestSelect` (10 cases incl. nil, error, unknown and
+  test-less packages), `TestRunPerTest` (5 run/skip cases on calc),
+  `TestRunPerTestBuildError`, `TestPerTestFlag`, pipeline `TestPerTest`
+  (temp module: selection, subtest `-run`, alternation `-run`,
+  order-dependent package fallback, statuses equal on/off, sources
+  unchanged), `TestNoTests`/`TestNoTestsPerPackage` now run with
+  `PerTest` false and true, `TestRun` with `PerTest: true`. Docs: README
+  flag table + "How it works", IDEA §3.2, §6, §7, §9, §10 "Per-test
+  coverage" (decisions: `-skip` instead of `-run`, fallback, default on).
+  Numbers: calc 21.2 s vs HEAD 20.2 s, inventory 7.4 s vs 7.1 s (builds
+  dominate; +1 `go test -c` and 7 resp. 5 test-binary runs, still one
+  `go test` per mutant); `./internal/gotest ./internal/report`
+  (relational,equality,const-bool, 31 mutants): 20.7 s → 8.8 s, statuses
+  identical.
+- **To verify (round 1):** Not covered: Windows (no process group, path
+  of `go tool -n`); fuzz targets and examples with output in per-test runs
+  (only by reasoning); tests using `t.Parallel` or `TestMain` with setup
+  that writes files (per-test runs execute in the package dir, many in
+  parallel); a test passing alone but failing together with another
+  selected test (documented as `KILLED`); large modules (baseline cost of
+  N processes, no cache yet, item 3); `-log-out` does not store the
+  per-test runs' logs; JSON report has no test list; the timeout still
+  uses the full package test time. `loop.sh gate` fails in
+  `internal/cli` `TestResolveTargets` because of the gate's `TMPDIR` with
+  `//` — same failure on HEAD, unrelated to this item.
+- **Verification (2026-11-29, separate agent): NOT ACCEPTED.**
+  - **Works (measured):** calc: 22 mutants 16/5/1, 77.3 %, id/status hash
+    identical to HEAD; inventory: 18 mutants 10/6/0 + 2 skipped, 62.5 %,
+    hash identical. `-dry-run` on both examples byte-identical to HEAD (no
+    per-test phase). `-log-out` inventory: `qty > 10` → `TestDiscount`,
+    `s.items == 0` → `TestAddTake TestTakeEmpty`. Throwaway module m3:
+    `-run`/`-skip` with subtests, alternation, fuzz (`-skip=TestTable/one`,
+    `-run=TestTable/two`, `-run=TestTable|FuzzMax`,
+    `-skip=TestTable/one|TestMin`, `-run=Fuzz`, `-skip=Test`) give equal
+    statuses on/off. m4 (test hangs alone, `-baseline-timeout 3s`): warning,
+    all tests, 4x KILLED. SIGINT during the per-test phase: exit 1, TMPDIR
+    empty, process group gone. Workspace app+lib started in app: only app
+    mutated, sources hash-identical. Snapshot before/after identical.
+  - **Not working:**
+    - **F1 (high, measured): order-dependent tests turn KILLED into
+      SURVIVED.** `TestCheck` passes alone but detects the broken global
+      state together with `TestInc`; a mutant reached only by `TestInc` runs
+      with `TestInc` only and survives. Module m1, `-per-test=true|false
+      ./...`: `calls += 2 → calls -= 2` and `→ calls += 3` SURVIVED with,
+      KILLED without; score 40 % with, 60 % without. Acceptance 4 only
+      covers "fails alone", not "passes alone, detects combined". Fix idea:
+      document as known limit (README, IDEA §10); optionally run tests with
+      shared state together, or hint to re-check SURVIVED with
+      `-per-test=false`.
+    - **F2 (medium, measured): coverage of skipped tests is discarded.**
+      `runOne` returns nil when `TestsRan` is false
+      (`internal/coverage/pertest.go:336-337`), so a test that asserts and
+      then calls `t.Skip` never counts as covering; if a weak test covers
+      the line, only it runs. Module m2: with per-test all 4 SURVIVED
+      (`tests: TestWeak`); without, `!(x < 0)` and `return 0` KILLED, 50 %.
+      Fix idea: keep the profile of skipped tests when a coverprofile file
+      exists; B5's "skip does not count" applies to NO_TESTS, not to the
+      selection.
+    - **F3 (medium, measured): docs promise too much.** README "How it
+      works" step 5 and IDEA §10 only name "fails alone" / "fails combined
+      → KILLED"; F1 and F2 are missing, so users take SURVIVED as certain.
+      Fix idea: describe both limits and point to `-per-test=false`.
+    - **F4 (low, suspected — derived from code, measured only with 3 s):**
+      a test that hangs alone blocks until the baseline timeout; every
+      single run uses `Timeout: s.cfg.BaseTimeout`
+      (`internal/pipeline/pipeline.go:358`), default 10m (+1m). m4 with
+      `-baseline-timeout 3s`: per-test phase took 5.06 s, baseline only ms;
+      with the default ≈ 10 min (not measured). Fix idea: derive the
+      timeout from the package test time (factor x PackageTimes, lower
+      bound).
+    - **F5 (low, measured, pre-existing on HEAD):** gate red because of
+      `internal/cli` `TestResolveTargets` (TMPDIR with `//`); recorded as
+      B17, not part of this item.
+  - **Weaknesses of Acceptance / To verify:** Acceptance 1–6 compare
+    statuses only on calc/inventory and with tests that fail alone; shared
+    state that passes alone (F1) and `t.Skip` after an assertion (F2) are
+    missing. "Better" (speed) is not an acceptance criterion; the numbers
+    given show a slight slowdown on calc/inventory. To verify names "passes
+    alone, fails combined", not the opposite, result-distorting direction
+    (F1). To verify correctly states the gate failure pre-exists, but the
+    gate stays red. The tests in the diff cover selection, fallback,
+    subtest `-run` and package fallback, but not F1/F2.
 
 ### 2. `-diff <ref>`: only mutate changed lines
 - **Change:** `git diff --unified=0 <ref>` → changed line ranges per file;
