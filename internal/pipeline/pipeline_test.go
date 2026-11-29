@@ -184,9 +184,11 @@ func TestTimeoutAndLogs(t *testing.T) {
 	}
 }
 
-// TestNoTests checks B5: code executed only from init() counts as covered
-// even when -run selects no test, so its mutants run but must not be
-// reported as SURVIVED.
+// TestNoTests checks B5 and B16: code executed only from init() gets no
+// mutant at all (B16), whether -run selects no test, a test that skips, or
+// a test that does not execute the code itself — even one that checks what
+// init() computed. Code that init() and a test both execute is mutated and
+// SURVIVED.
 func TestNoTests(t *testing.T) {
 	if testing.Short() {
 		t.Skip("end-to-end test runs go test once per mutant")
@@ -208,6 +210,14 @@ import "testing"
 
 func TestNothing(t *testing.T) {}
 
+func TestCompute(t *testing.T) { _ = compute(5, 1) }
+
+func TestResult(t *testing.T) {
+	if Result != 1 {
+		t.Fatal(Result)
+	}
+}
+
 func TestIntegration(t *testing.T) { t.Skip("needs a database") }
 `,
 	}
@@ -217,16 +227,23 @@ func TestIntegration(t *testing.T) { t.Skip("needs a database") }
 		}
 	}
 
+	const none = runner.Status(-1) // no mutant generated
 	tests := []struct {
 		run         string
 		want        runner.Status
 		wantWarning bool
 	}{
-		{run: "TestNone$", want: runner.NoTests, wantWarning: true},
+		{run: "TestNone$", want: none, wantWarning: true},
 		// A test that skips itself did not test anything.
-		{run: "TestIntegration$", want: runner.NoTests, wantWarning: true},
-		// TestNothing runs while init() executes the code: a real gap.
-		{run: "TestNothing$", want: runner.Survived},
+		{run: "TestIntegration$", want: none, wantWarning: true},
+		// TestNothing runs, but only init() executes the code (B16).
+		{run: "TestNothing$", want: none},
+		// TestResult checks what init() computed; init-only code is still
+		// not mutated (owner's decision for B16).
+		{run: "TestResult$", want: none},
+		// TestCompute executes the code itself (on top of init()): a real gap.
+		{run: "TestCompute$", want: runner.Survived},
+		{run: "TestNothing$|TestCompute$", want: runner.Survived},
 	}
 	for _, tt := range tests {
 		for _, perTest := range []bool{false, true} {
@@ -242,7 +259,11 @@ func TestIntegration(t *testing.T) { t.Skip("needs a database") }
 				if err != nil {
 					t.Fatal(err)
 				}
-				if len(entries) != 1 || entries[0].Status != tt.want {
+				if tt.want == none {
+					if len(entries) != 0 {
+						t.Fatalf("entries = %+v, want none", entries)
+					}
+				} else if len(entries) != 1 || entries[0].Status != tt.want {
 					t.Fatalf("entries = %+v, want one %v", entries, tt.want)
 				}
 				warned := strings.Contains(strings.Join(logs, "\n"), "baseline ran no test")
@@ -252,11 +273,23 @@ func TestIntegration(t *testing.T) { t.Skip("needs a database") }
 			})
 		}
 	}
+	// With -uncovered the init-only mutant is listed as NOT_COVERED, never run.
+	t.Run("uncovered", func(t *testing.T) {
+		entries, err := Run(context.Background(), Config{Dir: dir, Run: "TestNothing$", Mutators: []string{"arith"}, PerTest: true, Uncovered: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 1 || entries[0].Status != runner.NotCovered {
+			t.Fatalf("entries = %+v, want one NOT_COVERED", entries)
+		}
+	})
 }
 
 // TestNoTestsPerPackage covers a mutated package linked into two test
 // binaries of which only one runs a test: code executed only by the other
 // (from init) is NO_TESTS, code the running test reaches stays SURVIVED.
+// Code that only init() of a linked package runs gets no mutant, even when
+// that binary runs a test (B16).
 func TestNoTestsPerPackage(t *testing.T) {
 	if testing.Short() {
 		t.Skip("end-to-end test runs go test once per mutant")
@@ -314,9 +347,11 @@ func TestC(t *testing.T) { _ = V }
 		wantWarning bool
 	}{
 		// Only TestA runs: x + 1 is executed only in c's binary.
-		{run: "TestA$", want: map[string]runner.Status{"x * 3": runner.Survived, "x + 1": runner.NoTests}, wantWarning: true},
-		// Both binaries run a test: both mutants are real gaps.
-		{run: "", want: map[string]runner.Status{"x * 3": runner.Survived, "x + 1": runner.Survived}},
+		// x + 1 runs only from c's init(): no mutant (B16).
+		{run: "TestA$", want: map[string]runner.Status{"x * 3": runner.Survived}, wantWarning: true},
+		// Both binaries run a test, but x + 1 still runs only from c's init()
+		// (B16): no mutant.
+		{run: "", want: map[string]runner.Status{"x * 3": runner.Survived}},
 	}
 	for _, tt := range tests {
 		for _, perTest := range []bool{false, true} {

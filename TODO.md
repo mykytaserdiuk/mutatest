@@ -494,7 +494,7 @@ B-numbers are never reused, so references elsewhere stay valid.
   information may be incomplete", and make the doc text match the parse
   warning (or add "executed"/"not executed" to it).
 
-### B16. Code that only runs in `init()` of a linked package is `SURVIVED` although no test exercises it
+### B16. Code that only runs in `init()` of a linked package is `SURVIVED` although no test exercises it — FIXED (unverified)
 - **Problem:** `Mutant.Tested` is derived from baseline coverage, and
   execution during `init()` counts as covered. If any test runs in the
   test binary, a mutant in code that only `init()` runs (e.g. package `c`
@@ -511,6 +511,59 @@ B-numbers are never reused, so references elsewhere stay valid.
 - **Fix idea:** measure coverage after `init()` (profile difference to a
   run with `-run '^$'`) and treat blocks covered only by that run as not
   tested.
+- **Evidence (2026-11-29, owner's run on a real module):** the same in
+  one package: `init()` of `cron_jobs.go` registers ~40 jobs
+  (`registerCron(&cronJob{Interval: 5 * time.Minute, …})`); with
+  `-run '^TestEnergyManagementOnOffs$'` (a test that never touches them)
+  their `const-num`/`const-bool`/`remove-call`/`arith` mutants were
+  `SURVIVED`.
+- **Done (2026-11-29, fixed outside the loop on the owner's request;
+  second version the same day after the owner's decision "init-only code
+  gets no mutants at all" — the first version made them `NO_TESTS`):**
+  `internal/coverage/coverage.go`: the baseline uses `-covermode=atomic`
+  (counts, safe with parallel tests); new `Profile.Beyond(base)` returns a
+  set-mode profile of the blocks executed more often than in `base`
+  (counts of duplicate blocks from several binaries summed).
+  `internal/coverage/pertest.go`: per-test binaries also use `atomic`
+  (same build flags as the baseline, so the build cache is shared;
+  `Select` still uses `Count > 0`). `internal/pipeline/pipeline.go`: new
+  `initOnly` runs the same test binaries with `-run '^$'` (`-skip`
+  cleared) and returns `prof.Beyond(initRun)`; `newSession` passes
+  `initOnly(baseline)` as `mutant.Options.Coverage`, so init-only code
+  gets no mutants (`NOT_COVERED` with `-uncovered`, never run; files with
+  only such code are not analysed); `testedCoverage` (B5 mixed case)
+  applies `initOnly` to its second baseline too ("tested-init"). A failing
+  extra run gives a warning and the old behaviour. New progress line
+  "running the test binaries without tests (code run only from init() gets
+  no mutants)…". Code that a test executes on top of init stays mutated
+  (`SURVIVED` if unchecked). Given up (owner's choice): a test that only
+  checks init's result can no longer kill such a mutant. Tests:
+  `TestBeyond` (`internal/coverage/coverage_test.go`); `TestNoTests`: no
+  mutant for `TestNone$`, `TestIntegration$`, `TestNothing$`, `TestResult$`
+  (was `NO_TESTS`/`NO_TESTS`/`SURVIVED`/–); `TestCompute$` and
+  `TestNothing$|TestCompute$` → `SURVIVED`; subtest `uncovered` →
+  one `NOT_COVERED`; `TestNoTestsPerPackage`: `x + 1` (only c's init, the
+  m5 case) has no mutant in both cases. Both tests in both `-per-test`
+  modes. Docs: README (status table, `NOT_COVERED`/`NO_TESTS` reasoning),
+  IDEA.md (pipeline step 2, status table), DECISIONS.md (bullet "Package
+  initialization (B16)", per-test covermode). Gate green
+  (`go build ./...`, `go vet ./...`, `go test ./...`).
+- **To verify:** the m5 reproduction from the evidence on HEAD vs. the
+  fix (expect `SURVIVED` → no mutant); a same-package case like the
+  owner's (struct literal constants in `init()`, a test that does not use
+  them; package variable initializer `var x = f()`; `TestMain` setup);
+  code called both from `init()` and by a test is still mutated and
+  `SURVIVED` (also with `t.Parallel` subtests calling it from several
+  goroutines — atomic counts must not lose increments); a `TestMain` that
+  fails when no test runs → warning and old behaviour, no abort; the B5
+  mixed case (binaries with and without a running test) with init code in
+  both; `-schemata` statuses unchanged against the overlay mode; timing on
+  a large package (owner's module: baseline and per-test time
+  before/after, build cache reuse between baseline and per-test builds,
+  fewer mutants); non-determinism: code that goroutines started in
+  `init()` keep running — counts may differ between runs, the claim is
+  only that this errs towards mutating. Not checked on the owner's module
+  (only on the test examples).
 
 ### B17. `TestResolveTargets` fails with a `TMPDIR` containing `//`, so the gate is red — FIXED (unverified)
 - **Found by:** review of v0.5-1, 2026-11-29, separate agent.
@@ -1276,6 +1329,64 @@ numbers, same rules; former `v0.4-N` = `v0.5-N`.
     (check via `-log-out`), and a mutant killed only by that test is not
     counted as `KILLED`. Plus a same-named passing test in another package
     that must still run.
+
+### 12. Pass `go test` flags through after `--` (owner request 2026-11-29)
+- **Change:** everything after a standalone `--` is passed verbatim to
+  `go test`, e.g.
+  `mutatest -v ./... -- -tags unit -race -ldflags=-X=main.v=1`.
+  Before `--` the syntax stays as today (mutatest flags, then packages /
+  directories / `*_test.go` files). Today `--` is rejected: Go's `flag`
+  package stops at it and the rest ends up in the positional arguments,
+  which fails with "flags must come first" (`internal/cli/flags.go`).
+- **Better:** any `go test` / build flag a project needs (`-tags`,
+  `-race`, `-gcflags`, `-ldflags`, `-mod`, `-shuffle`, `-cpu`, test-binary
+  flags such as `-myflag=x`, …) works without mutatest having to mirror
+  each one as its own flag; command lines can be copied from the
+  project's normal `go test` call.
+- **Notes for the implementer:**
+  - Split the arguments at the first standalone `--` **before**
+    `fs.Parse`: left part as today, right part = pass-through list. Only
+    the exact token `--` separates; `--tags` (double dash, no space) stays
+    an ordinary flag as today. `--` with nothing after it is allowed
+    (empty list). Usage text and the error "flags must come first" should
+    mention `--`.
+  - The list must reach **every** `go test` call with the same content:
+    baseline/coverage (`internal/coverage/coverage.go`), per-test coverage
+    (`internal/coverage/pertest.go`), mutant runs (`internal/runner`) and
+    the `-schemata` builds. Put it after mutatest's own flags and before
+    the package list, never through a shell (CLAUDE.md).
+  - Build-affecting flags (`-tags`, `-gcflags`, `-ldflags`, `-asmflags`,
+    `-mod`, `-modfile`, `-race`, `-msan`, `-asan`, `-trimpath`, `-pgo`,
+    `-buildvcs`) must also go to `go list` in `internal/discover`,
+    otherwise discovery and type checking see a different set of files
+    than the tests (e.g. files behind `//go:build unit` would neither be
+    found nor mutated). Decide which flags are forwarded to `go list`
+    (allow-list of build flags) and record it in DECISIONS.md.
+  - Reject with a clear usage error (exit 2) the flags mutatest controls
+    itself, because they would break invariants or the `-json` parsing:
+    `-count`, `-json`, `-overlay`, `-timeout`, `-cover`, `-covermode`,
+    `-coverpkg`, `-coverprofile`, `-c`, `-o`, `-exec`, `-run`, `-skip`,
+    `-v`, `-list`, `-fuzz`, `-bench` (point the user to mutatest's own
+    `-run`, `-skip`, `-timeout` instead). Both forms `-x v` / `-x=v` and
+    `--x` must be recognised. Decide whether `-args` (test-binary flags)
+    is allowed and how it is checked.
+  - `-tags` both as mutatest flag and after `--`: either error or merge —
+    decide and document (DECISIONS.md); keep the existing `-tags` flag for
+    compatibility.
+  - The baseline timing that drives the automatic timeout runs with the
+    same pass-through flags (e.g. `-race` makes tests slower), so timeouts
+    scale automatically; verify this.
+  - Show the pass-through flags in `-v` output and in the JSON report
+    (e.g. `go_test_flags: [...]`) so runs stay reproducible.
+  - Docs: README flag table / usage example, IDEA.md §6 (CLI).
+  - Tests: `parseFlags` table cases (split at `--`, empty list, `--tags`
+    without separator, forbidden flags in both forms, `--` right after the
+    flags: `mutatest -- -tags unit` = default `./...`); an end-to-end case
+    with a `testdata/` module whose production and test file have
+    `//go:build unit`: without `-- -tags unit` no mutants there, with it
+    the file is mutated and the expected mutants are `KILLED`/`SURVIVED`;
+    a check (e.g. via `-log-out` or a fake `go`) that the flags reach the
+    baseline, per-test coverage and mutant runs, also with `-schemata`.
 
 ---
 

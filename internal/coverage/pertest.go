@@ -255,9 +255,9 @@ func toolPath(ctx context.Context, dir, name string) (string, error) {
 }
 
 // buildTest compiles the test binary of pkg with the same coverage settings
-// as the baseline.
+// as the baseline (atomic, so the build cache of the baseline is reused).
 func buildTest(ctx context.Context, cfg PerTestConfig, pkg, bin string) error {
-	args := []string{"test", "-c", "-o", bin, "-covermode=set", "-coverpkg=" + cfg.CoverPkg}
+	args := []string{"test", "-c", "-o", bin, "-covermode=atomic", "-coverpkg=" + cfg.CoverPkg}
 	if cfg.Tags != "" {
 		args = append(args, "-tags", cfg.Tags)
 	}

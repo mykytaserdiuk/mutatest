@@ -340,6 +340,10 @@ func open(ctx context.Context, cfg Config) (_ *session, err error) {
 			return nil, err
 		}
 	}
+	executed, err := s.initOnly(ctx, baseCfg, s.base.Profile, "init")
+	if err != nil {
+		return nil, err
+	}
 	tested, err := s.testedCoverage(ctx, baseCfg)
 	if err != nil {
 		return nil, err
@@ -348,7 +352,7 @@ func open(ctx context.Context, cfg Config) (_ *session, err error) {
 
 	s.mutants, err = mutant.Generate(res, mutant.Options{
 		Mutators:  mutators,
-		Coverage:  s.base.Profile,
+		Coverage:  executed,
 		Tested:    tested,
 		Uncovered: cfg.Uncovered,
 		Warnf:     func(format string, args ...any) { cfg.logf("warning: "+format, args...) },
@@ -371,14 +375,50 @@ func open(ctx context.Context, cfg Config) (_ *session, err error) {
 	return s, nil
 }
 
+// initOnly removes from prof (a profile of the test binaries of baseCfg)
+// the code that only package initialization executes — init(), package
+// variable initializers, TestMain setup (B16): the same binaries run once
+// more with -run '^$', and a block stays only if the tests executed it more
+// often than that (coverage.Profile.Beyond). Such code gets no mutants, as
+// if no test executed it (NOT_COVERED with -uncovered). If that run fails,
+// prof is returned unchanged with a warning.
+func (s *session) initOnly(ctx context.Context, baseCfg coverage.BaselineConfig, prof *coverage.Profile, sub string) (*coverage.Profile, error) {
+	dir := filepath.Join(baseCfg.TmpDir, sub)
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		return nil, fmt.Errorf("pipeline: %w", err)
+	}
+	cfg := baseCfg
+	cfg.TmpDir, cfg.Run, cfg.Skip = dir, "^$", ""
+	if sub == "init" {
+		s.cfg.logf("running the test binaries without tests (code run only from init() gets no mutants)…")
+	}
+	b, err := coverage.RunBaseline(ctx, cfg)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		s.cfg.logf("warning: the test binaries fail without running a test (%s); code run only from init() is mutated too", firstLine(err.Error()))
+		return prof, nil
+	}
+	return prof.Beyond(b.Profile), nil
+}
+
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return s[:i]
+	}
+	return s
+}
+
 // testedCoverage handles test binaries that ran no test in the baseline
 // (-run/-skip match none of their tests, every test skips, ...). Code that
-// only such a binary executes (e.g. from init) is covered, but a passing
-// run proves nothing about it. If some test binaries ran a test and others
-// did not, the tests of the former are run again with coverage to learn
-// which code a running test can see; mutants outside it end as NO_TESTS
-// instead of SURVIVED. nil means every mutant may survive (no binary
-// without tests, or none with: then the runner reports NO_TESTS itself).
+// only such a binary executes is covered, but a passing run proves nothing
+// about it. If some test binaries ran a test and others did not, the tests
+// of the former are run again with coverage (and once more without tests,
+// see initOnly) to learn which code a running test can see; mutants outside
+// it end as NO_TESTS instead of SURVIVED. nil means every mutant may
+// survive (no binary without tests, or none with: then the runner reports
+// NO_TESTS itself).
 func (s *session) testedCoverage(ctx context.Context, baseCfg coverage.BaselineConfig) (*coverage.Profile, error) {
 	ran := gotest.TestedPackages(s.base.Events)
 	inRun := make(map[string]bool) // packages go test reported on
@@ -410,12 +450,15 @@ func (s *session) testedCoverage(ctx context.Context, baseCfg coverage.BaselineC
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("pipeline: %w", err)
 	}
-	baseCfg.TmpDir, baseCfg.Patterns = dir, withTests
-	b, err := coverage.RunBaseline(ctx, baseCfg)
+	cfg := baseCfg
+	cfg.TmpDir, cfg.Patterns = dir, withTests
+	b, err := coverage.RunBaseline(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("pipeline: baseline of the packages with tests: %w", err)
 	}
-	return b.Profile, nil
+	// Code these binaries only run from init() was not seen by their tests.
+	cfg.TmpDir = baseCfg.TmpDir
+	return s.initOnly(ctx, cfg, b.Profile, "tested-init")
 }
 
 // perTestCoverage records the coverage of every top-level test of the test

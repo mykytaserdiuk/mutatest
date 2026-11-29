@@ -355,9 +355,9 @@ Not implemented yet; see [TODO.md](TODO.md) (v0.5, item 8).
 | `TIMEOUT` | tests did not finish (e.g. infinite loop) | detected |
 | `SURVIVED` | all tests passed — **gap in the tests** | not detected |
 | `COMPILE_ERROR` | the mutant did not build | ignored |
-| `NOT_COVERED` | the selected tests never execute this code (only with `-uncovered`) | ignored |
+| `NOT_COVERED` | the selected tests never execute this code — code that only runs at start-up (`init()`, package variables, `TestMain` setup) counts as not executed (only with `-uncovered`) | ignored |
 | `SKIPPED` | marked with `//mutatest:ignore`, or no test package links this code | ignored |
-| `NO_TESTS` | `go test` passed, but no test ran against the mutated code (e.g. `-run` matches nothing or every test calls `t.Skip`, and the code only ran from `init()` — also per package: the code only ran in a package whose tests were all filtered out) | ignored |
+| `NO_TESTS` | `go test` passed, but no test ran against the mutated code (e.g. every selected test calls `t.Skip` after running the code — also per package: the code only ran in a package whose tests were all filtered out; code that only runs from `init()` gets no mutant at all, see `NOT_COVERED`) | ignored |
 
 **Mutation score** = (killed + timeout) / (killed + timeout + survived) × 100 %.
 
@@ -370,14 +370,19 @@ Why these choices:
   nothing about your tests.
 - `NOT_COVERED` is ignored because those mutants are never run. By default
   they are not even generated; `-uncovered` lists them to show what the
-  selected tests never execute.
+  selected tests never execute. Code that only runs while the test binary
+  starts — `init()` (e.g. a table of jobs registered at start-up), package
+  variable initializers, `TestMain` setup — counts as not executed:
+  mutatest runs the test binaries once more with `-run '^$'` and keeps a
+  block only if the tests execute it more often than that start-up alone.
+  Code that `init()` and a test both call is mutated as usual.
 - `SKIPPED` is ignored because you excluded it on purpose (e.g. an
   equivalent mutant).
 - `NO_TESTS` is ignored because no test ran against the mutant, so it says
   nothing about your tests; counting it as `SURVIVED` would report gaps
-  for tests that never ran. It typically means `-run`/`-skip` select no
-  test while the code still runs from `init()` (and therefore looks
-  covered). Skipped tests do not count as run. With several test packages
+  for tests that never ran. It typically means that the selected tests
+  skip themselves (`t.Skip`) after running some code. Skipped tests do
+  not count as run. With several test packages
   it is decided per package: if the mutated code only ran in packages
   where no test ran, the mutant is `NO_TESTS` (mutatest then runs the
   baseline coverage once more for the packages with tests). `NO_TESTS`

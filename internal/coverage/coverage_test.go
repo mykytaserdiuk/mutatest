@@ -64,3 +64,60 @@ func TestParseMalformed(t *testing.T) {
 		}
 	}
 }
+
+func TestBeyond(t *testing.T) {
+	// Two test binaries (merged profile): block 1 runs only from init (same
+	// count with and without tests), block 2 is executed by a test in the
+	// second binary on top of init, block 3 only by a test, block 4 never.
+	const withTests = `mode: atomic
+example.com/m/a.go:1.1,2.2 1 3
+example.com/m/a.go:4.1,5.2 1 1
+example.com/m/a.go:7.1,8.2 1 2
+example.com/m/a.go:10.1,11.2 1 0
+example.com/m/a.go:1.1,2.2 1 3
+example.com/m/a.go:4.1,5.2 1 4
+example.com/m/a.go:7.1,8.2 1 0
+example.com/m/a.go:10.1,11.2 1 0
+`
+	const initOnly = `mode: atomic
+example.com/m/a.go:1.1,2.2 1 3
+example.com/m/a.go:4.1,5.2 1 1
+example.com/m/a.go:7.1,8.2 1 0
+example.com/m/a.go:10.1,11.2 1 0
+example.com/m/a.go:1.1,2.2 1 3
+example.com/m/a.go:4.1,5.2 1 1
+example.com/m/a.go:7.1,8.2 1 0
+example.com/m/a.go:10.1,11.2 1 0
+`
+	w, err := Parse(strings.NewReader(withTests))
+	if err != nil {
+		t.Fatal(err)
+	}
+	i, err := Parse(strings.NewReader(initOnly))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := w.Beyond(i)
+	tests := []struct {
+		line int
+		want bool
+	}{
+		{1, false}, // only init()
+		{4, true},  // init() and a test
+		{7, true},  // only a test
+		{10, false},
+	}
+	for _, tt := range tests {
+		if got := b.Covered("example.com/m/a.go", tt.line, 1); got != tt.want {
+			t.Errorf("Beyond: Covered(line %d) = %v, want %v", tt.line, got, tt.want)
+		}
+	}
+	if !b.FileCovered("example.com/m/a.go") || b.FileCovered("example.com/m/b.go") {
+		t.Error("Beyond: FileCovered wrong")
+	}
+	// An init profile without the file: everything executed counts.
+	empty, _ := Parse(strings.NewReader("mode: atomic\n"))
+	if !w.Beyond(empty).Covered("example.com/m/a.go", 1, 1) {
+		t.Error("Beyond(empty): block 1 not covered")
+	}
+}

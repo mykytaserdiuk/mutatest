@@ -129,12 +129,37 @@ this file is authoritative. What is done and what is open is tracked only in
     this profile (`Mutant.Tested == false`) is `NO_TESTS` instead of
     `SURVIVED`; it is still run, so a failing run (e.g. a panic in that
     `init()`) stays `KILLED`. mutatest warns which packages ran no test.
+  - *Package initialization (B16, 2026-11-29, owner's decision):* a
+    test binary in which a test runs still executes `init()`, package
+    variable initializers and `TestMain` setup before any test; a
+    set-mode profile cannot tell that from execution by a test, so a
+    passing run reported `SURVIVED` for code no test executes (e.g. job
+    tables registered in `init()`). Now the baseline (and the per-test
+    binaries, to share the build cache) use `-covermode=atomic`, and
+    `pipeline.initOnly` runs the same test binaries once more with
+    `-run '^$'`. A block counts as executed only if the tests executed it
+    more often than that run (`coverage.Profile.Beyond`, counts of several
+    binaries summed); the result is the coverage `mutant.Generate` uses.
+    Init-only code therefore gets **no mutants** (files with nothing else
+    are not even analysed; `-uncovered` lists them as `NOT_COVERED`, never
+    run). The owner chose this over running them as `NO_TESTS` (first
+    attempt of the same day): they should cost no time at all. Given up:
+    a test that only checks what `init()` set up can no longer kill such
+    a mutant. Counts (not set mode) keep code that both `init()` and a test
+    call. In the mixed case of B5 (some binaries without a running test)
+    the second baseline gets its own run without tests, so `Tested` also
+    ignores init-only execution. Trade-offs: atomic counters make the
+    instrumented tests slightly slower; the extra run costs one more link
+    and start-up per test binary; code that background goroutines started
+    in `init()` keep executing during the tests counts as executed
+    (conservative). If the extra run fails (e.g. `TestMain` needs a test
+    to run), mutatest warns and mutates init-only code as before.
   - The baseline warning when no test ran at all does not promise
     `NO_TESTS`: if no coverage is written (`TestMain` exits without
     `m.Run`), the mutants are `NOT_COVERED`.
 - **Per-test coverage (v0.5, TODO.md v0.5 #1):** before the mutants run,
   every test package that a runnable mutant affects (and that ran a test in
-  the baseline) is built once with `go test -c -covermode=set
+  the baseline) is built once with `go test -c -covermode=atomic
   -coverpkg=<module>/...`; `<bin> -test.list` names its top-level tests,
   examples and fuzz targets (benchmarks dropped), and each runs alone via
   `go tool test2json` (path resolved once with `go tool -n`, output parsed

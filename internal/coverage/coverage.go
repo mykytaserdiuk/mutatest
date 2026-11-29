@@ -93,6 +93,47 @@ func (p *Profile) FileCovered(file string) bool {
 	return false
 }
 
+// Beyond returns a set-mode profile of the blocks that p executes more often
+// than base. p and base must come from runs of the same test binaries in
+// count or atomic mode; counts of a block listed several times (merged
+// profiles of several binaries) are summed. With base the run in which
+// only package initialization happened (-run '^$'), Beyond keeps the code
+// some test executed beyond what init() (and TestMain setup) already did.
+func (p *Profile) Beyond(base *Profile) *Profile {
+	out := &Profile{Mode: "set", blocks: make(map[string][]Block)}
+	for file, blocks := range p.blocks {
+		sums := sumCounts(blocks)
+		baseSums := sumCounts(base.blocks[file])
+		seen := make(map[blockPos]bool)
+		for _, b := range blocks {
+			k := b.pos()
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			nb := b
+			nb.Count = 0
+			if sums[k] > baseSums[k] {
+				nb.Count = 1
+			}
+			out.blocks[file] = append(out.blocks[file], nb)
+		}
+	}
+	return out
+}
+
+type blockPos struct{ sl, sc, el, ec int }
+
+func (b Block) pos() blockPos { return blockPos{b.StartLine, b.StartCol, b.EndLine, b.EndCol} }
+
+func sumCounts(blocks []Block) map[blockPos]int {
+	m := make(map[blockPos]int, len(blocks))
+	for _, b := range blocks {
+		m[b.pos()] += b.Count
+	}
+	return m
+}
+
 func (b Block) contains(line, col int) bool {
 	afterStart := line > b.StartLine || (line == b.StartLine && col >= b.StartCol)
 	beforeEnd := line < b.EndLine || (line == b.EndLine && col <= b.EndCol)
@@ -156,13 +197,15 @@ func (e *BaselineError) Output() string { return gotest.Text(e.Events) }
 
 // RunBaseline runs the selected tests without mutations. They must pass;
 // otherwise mutation testing is meaningless and a *BaselineError is returned.
+// The profile counts executions (-covermode=atomic, safe with parallel
+// tests), so Profile.Beyond can tell test execution from init().
 func RunBaseline(ctx context.Context, cfg BaselineConfig) (*Baseline, error) {
 	timeout := cfg.Timeout
 	if timeout <= 0 {
 		timeout = DefaultBaselineTimeout
 	}
 	profile := filepath.Join(cfg.TmpDir, "baseline.cover")
-	args := []string{"test", "-json", "-count=1", "-timeout=" + timeout.String(), "-covermode=set",
+	args := []string{"test", "-json", "-count=1", "-timeout=" + timeout.String(), "-covermode=atomic",
 		"-coverpkg=" + cfg.CoverPkg, "-coverprofile=" + profile}
 	if cfg.Tags != "" {
 		args = append(args, "-tags", cfg.Tags)

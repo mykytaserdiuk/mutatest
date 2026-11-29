@@ -71,12 +71,16 @@ Known limitations of `-overlay` (must be documented/handled):
  (1) Discovery      go list -e -json -deps -test -export <pkgs>
         │           → packages, files (GoFiles), import path ↔ absolute path
         ▼
- (2) Baseline       go test -json -count=1 -timeout=<d> -covermode=set -coverpkg=<module>/...
+ (2) Baseline       go test -json -count=1 -timeout=<d> -covermode=atomic -coverpkg=<module>/...
         │             -coverprofile=<tmp> [-tags] [-run] [-skip] <pkgs>
         │           → tests must be GREEN (otherwise abort; with -skip-failing
         │             failing top-level tests are dropped instead, see §8)
         │           → measure duration (for timeouts)
         │           → coverprofile = which blocks/lines were executed
+        │           → the same test binaries once more with -run '^$': blocks
+        │             the tests execute no more often than package init
+        │             (init(), package variables, TestMain setup) count as
+        │             not executed → no mutants there (B16)
         ▼
  (3) Mutant         For every executed non-test file: go/parser + go/types,
      generation     walk the AST, only nodes inside covered blocks,
@@ -216,7 +220,7 @@ Rules:
 | `TIMEOUT` | test exceeded the timeout (e.g. infinite loop) | counts as killed |
 | `SURVIVED` | tests green → **test gap** | counts as survived |
 | `COMPILE_ERROR` | mutant does not build | ignored |
-| `NOT_COVERED` | code not executed by the selected tests (only generated with `-uncovered`) | ignored (reported separately) |
+| `NOT_COVERED` | code not executed by the selected tests, or executed only during package initialization (`init()`, package variables, `TestMain` setup) and not more often while the tests ran (only generated with `-uncovered`) | ignored (reported separately) |
 | `SKIPPED` | marked with `//mutatest:ignore`, or no test package links the code | ignored |
 | `NO_TESTS` | `go test` exited 0 but no test ran (no leaf test ended in pass/fail; skipped tests do not count), or the mutated code only ran in test binaries without a running test | ignored (always listed) |
 
