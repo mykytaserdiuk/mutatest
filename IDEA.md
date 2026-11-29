@@ -222,7 +222,7 @@ mutatest [flags] -tests dirs | *_test.go files
 
 Planned, not implemented: `-schemata` (compile all mutants of a
 package into one test binary once and select the mutant at run time;
-TODO.md v0.4 #1); `-diff ref` (only lines changed relative to a
+TODO.md v0.4 #12); `-diff ref` (only lines changed relative to a
 git ref, CI mode; TODO.md v0.5 #2); `-skip-failing` (top-level tests that
 already fail in the baseline are ignored for the whole run instead of
 aborting it; see §8 and TODO.md v0.5 #11). Further idea, not scheduled in
